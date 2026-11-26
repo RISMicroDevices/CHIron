@@ -619,6 +619,22 @@ namespace Cohestra::Hades {
                 break;
             }
 
+            case hades::FrameType::Heartbeat:
+                if (!heartbeatActive || h.chan_id != hades::kChanCtrl ||
+                    h.cycle_tag != heartbeatTag || payload.size() < 8)
+                {
+                    Fail("unexpected HEARTBEAT echo");
+                    return;
+                }
+                for (unsigned lane = 0; lane < 8; ++lane)
+                    if (payload[lane] != static_cast<std::byte>((heartbeatCookie >> (8 * lane)) & 0xFF))
+                    {
+                        Fail("HEARTBEAT payload mismatch");
+                        return;
+                    }
+                heartbeatEchoed = true;
+                break;
+
             case hades::FrameType::Error:
             {
                 std::uint32_t code = payload.size() >= 4
@@ -635,7 +651,7 @@ namespace Cohestra::Hades {
             }
 
             default:
-                // settle round-trips / heartbeat echo / obs: not driven by this layer
+                // settle round-trips / obs: not driven by this layer
                 break;
         }
     }
@@ -907,6 +923,75 @@ namespace Cohestra::Hades {
         }
 
         return !Failed();
+    }
+
+    bool HadesLink::MeasureHeartbeatRtt(uint32_t samples) noexcept
+    {
+        if (samples == 0 || samples > 100000)
+        {
+            Fail("HEARTBEAT RTT sample count must be in 1..100000");
+            return false;
+        }
+        if (Failed())
+            return false;
+
+        std::vector<double> rttUs;
+        rttUs.reserve(samples);
+
+        for (uint32_t tag = 0; tag < samples; ++tag)
+        {
+            heartbeatCookie = 0x4841445300000000ULL | tag;
+            heartbeatTag = tag;
+            heartbeatEchoed = false;
+
+            std::vector<std::byte> payload(8, std::byte{0});
+            for (unsigned lane = 0; lane < 8; ++lane)
+                payload[lane] = static_cast<std::byte>((heartbeatCookie >> (8 * lane)) & 0xFF);
+
+            std::vector<std::byte> request(hades::kFrameAlign + payload.size(), std::byte{0});
+            hades::FrameHeader header;
+            header.type = hades::FrameType::Heartbeat;
+            header.chan_id = hades::kChanCtrl;
+            header.cycle_tag = tag;
+            const size_t encoded = hades::encodeFrame(request, header, payload, true);
+            if (encoded == 0)
+            {
+                Fail("failed to encode HEARTBEAT RTT request");
+                return false;
+            }
+            request.resize(encoded);
+
+            heartbeatActive = true;
+            const auto started = std::chrono::steady_clock::now();
+            const auto deadline = started + std::chrono::milliseconds(
+                manifest.ethernet.control_timeout_ms);
+            link->push(hades::kChanCtrl, request);
+
+            while (!heartbeatEchoed && !Failed())
+            {
+                PollHarvest();
+                if (!heartbeatEchoed && std::chrono::steady_clock::now() >= deadline)
+                    Fail("HEARTBEAT RTT timeout at sample " + std::to_string(tag));
+            }
+            heartbeatActive = false;
+
+            if (Failed())
+                return false;
+
+            rttUs.push_back(std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now() - started).count());
+        }
+
+        std::sort(rttUs.begin(), rttUs.end());
+        const double mean = std::accumulate(rttUs.begin(), rttUs.end(), 0.0) / rttUs.size();
+        const double median = rttUs.size() % 2 != 0
+            ? rttUs[rttUs.size() / 2]
+            : (rttUs[rttUs.size() / 2 - 1] + rttUs[rttUs.size() / 2]) / 2.0;
+        const size_t p95 = (95 * rttUs.size() + 99) / 100 - 1;
+        spdlog::info("ETHERNET_RTT PASS samples={} min_us={:.3f} median_us={:.3f} "
+            "mean_us={:.3f} p95_us={:.3f} max_us={:.3f}", rttUs.size(),
+            rttUs.front(), median, mean, rttUs[p95], rttUs.back());
+        return true;
     }
 
     bool HadesLink::FinalDrain() noexcept

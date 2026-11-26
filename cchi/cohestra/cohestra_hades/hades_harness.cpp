@@ -380,6 +380,37 @@ namespace Cohestra::Hades {
                 continue;
             }
 
+            if (!positionalOnly && argument == "--rtt-samples")
+            {
+                if (i + 1 >= argc || !argv[i + 1])
+                {
+                    context.valid = false;
+                    context.errorMessage = "Missing value for --rtt-samples.";
+                    return context;
+                }
+
+                const std::string value(argv[++i]);
+                try
+                {
+                    size_t consumed = 0;
+                    const uint64_t parsed = std::stoull(value, &consumed);
+                    if (consumed != value.size() || parsed > 100000)
+                    {
+                        context.valid = false;
+                        context.errorMessage = "Invalid value for --rtt-samples (expected 0..100000).";
+                        return context;
+                    }
+                    context.rttSamples = static_cast<uint32_t>(parsed);
+                }
+                catch (...)
+                {
+                    context.valid = false;
+                    context.errorMessage = "Invalid value for --rtt-samples (expected 0..100000).";
+                    return context;
+                }
+                continue;
+            }
+
             if (!positionalOnly && argument == "--backend")
             {
                 if (i + 1 >= argc || !argv[i + 1])
@@ -468,7 +499,7 @@ namespace Cohestra::Hades {
 
         if (arguments.showHelp)
         {
-            spdlog::info("Usage: {} [--config <path>] [--cycles <n>] [--seed <n>] [--backend <loopback|jtag|ethernet>] [--log-file[=<path>]] [--no-log-file] [--help]",
+            spdlog::info("Usage: {} [--config <path>] [--cycles <n>] [--seed <n>] [--backend <loopback|jtag|ethernet>] [--rtt-samples <n>] [--log-file[=<path>]] [--no-log-file] [--help]",
                 arguments.executableName);
             return 0;
         }
@@ -1066,6 +1097,14 @@ namespace Cohestra::Hades {
             "(h2c frames {}, c2h frames {}).",
             link->StagedCycles(), link->GrantedCycles(), link->CompletedCycles(),
             link->UnpackedCycles(), link->H2CFramesPushed(), link->C2HFramesDrained());
+
+        if (arguments.rttSamples.value_or(0) != 0 && !link->Failed() &&
+            !link->MeasureHeartbeatRtt(*arguments.rttSamples))
+        {
+            spdlog::error("HADES HEARTBEAT RTT measurement failed: {}.", link->LastError());
+            if (!instance.IsFailed())
+                instance.SetFailed({ "HADES HEARTBEAT RTT failure: " + link->LastError() });
+        }
 
         if (store->GetFieldTruncationCount())
             spdlog::warn("HADES boundary protocol warnings: {} field truncation(s).",

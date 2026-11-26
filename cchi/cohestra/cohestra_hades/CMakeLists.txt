@@ -20,8 +20,9 @@
 # The HADES runtime is compiled fresh from its sources (add_subdirectory of
 # $HADES_FABRIC_ROOT/runtime) instead of linking the prebuilt archive, so the
 # frame codec always matches the headers of the tree being pointed at (the
-# wire ver 0x01 -> 0x02 bump is in flight there). Nothing is ever written into
-# the HADES-Fabric tree.
+# wire ver 0x01 -> 0x02 bump is in flight there). Only the library dependency
+# enters the default build; unrelated HADES executables are excluded. Nothing
+# is ever written into the HADES-Fabric tree.
 #
 # Typical configure:
 #   cmake -S <chiron>/cchi/cohestra/cohestra_hades -B <build> \
@@ -68,7 +69,7 @@ if(NOT EXISTS "${HADES_FABRIC_ROOT}/runtime/CMakeLists.txt")
         "not a HADES-Fabric checkout?")
 endif()
 
-add_subdirectory("${HADES_FABRIC_ROOT}/runtime" "${CMAKE_CURRENT_BINARY_DIR}/hades_runtime")
+add_subdirectory("${HADES_FABRIC_ROOT}/runtime" "${CMAKE_CURRENT_BINARY_DIR}/hades_runtime" EXCLUDE_FROM_ALL)
 
 # yaml-cpp: REQUIRED here (the manifest subset parser is yaml-based); the
 # HADES runtime also picks it up for its own manifest.cpp

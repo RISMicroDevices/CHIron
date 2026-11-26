@@ -39,9 +39,11 @@ namespace Cohestra::Hades {
     // --no-log-file, -h/--help, --) plus:
     //   --seed <n>        override [stimulator.N] fuzz.ari.seed (run_hardware.sh)
     //   --backend <name>  override [hades] backend (e.g. loopback for rehearsal)
+    //   --rtt-samples <n>  post-drain HEARTBEAT echo RTT samples (0 = disabled)
     struct HadesArgumentsContext : public ArgumentsContext {
         std::optional<uint64_t> seedOverride;
         std::optional<std::string> backendOverride;
+        std::optional<uint32_t> rttSamples;
     };
 
     HadesArgumentsContext ParseHadesArguments(int argc, const char* argv[]) noexcept;

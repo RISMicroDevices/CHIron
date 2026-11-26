@@ -192,6 +192,10 @@ namespace Cohestra::Hades {
         // error.
         bool        FinalDrain() noexcept;
 
+        // Opt-in post-drain HEARTBEAT echo timing. Normal link totals must be
+        // logged before this call because control echoes also use PollHarvest.
+        bool        MeasureHeartbeatRtt(uint32_t samples) noexcept;
+
         // Absolute cycle ceiling for the grant pump (0 = unlimited). When
         // set, CREDIT_GRANT ceilings clamp to finalTarget-1 so the fabric can
         // never tick past the harness's intended run length (the session.cpp
@@ -283,6 +287,11 @@ namespace Cohestra::Hades {
 
         uint64_t    h2cFrames   = 0;
         uint64_t    c2hFrames   = 0;
+
+        uint64_t    heartbeatCookie  = 0;
+        uint32_t    heartbeatTag     = 0;
+        bool        heartbeatActive  = false;
+        bool        heartbeatEchoed  = false;
 
         std::optional<std::string>  lastError;
 
