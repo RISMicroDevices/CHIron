@@ -768,6 +768,32 @@ namespace Cohestra::Hades {
         else if (config.freezeCycle == 0 || config.freezeCycle != cycle)
             return;
 
+        if (!finalGrant)
+        {
+            uint64_t lcm = 1;
+            for (const ChannelInfo& chan : manifest.channels)
+                if (chan.h2c)
+                    lcm = std::lcm<std::uint64_t>(lcm, chan.granule);
+
+            const uint64_t aligned = (cycle + lcm - 1) / lcm * lcm;
+            if (cycle != aligned)
+            {
+                // A mid-run spill could pack real future flits. Continue normal
+                // traffic to the next boundary where every granule is flushed.
+                if (finalTarget && aligned >= finalTarget)
+                {
+                    Fail("freeze cycle " + std::to_string(cycle) +
+                        " requires aligned cycle " + std::to_string(aligned) +
+                        " beyond final target " + std::to_string(finalTarget));
+                    return;
+                }
+                spdlog::warn("HADES freeze: cycle {} is not a fully flushed H2C "
+                    "granule boundary; deferring mid-freeze to {}.", cycle, aligned);
+                config.freezeCycle = aligned;
+                return;
+            }
+        }
+
         if (staged != cycle)
         {
             Fail("freeze staging mismatch: staged=" + std::to_string(staged) +
