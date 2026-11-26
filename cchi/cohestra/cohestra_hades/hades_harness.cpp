@@ -1097,6 +1097,9 @@ namespace Cohestra::Hades {
             "(h2c frames {}, c2h frames {}).",
             link->StagedCycles(), link->GrantedCycles(), link->CompletedCycles(),
             link->UnpackedCycles(), link->H2CFramesPushed(), link->C2HFramesDrained());
+        spdlog::info("HADES C2H frame classes: token_batches={} credit_returns={} "
+            "tick_acks={} heartbeats={}.", link->C2HTokenBatches(),
+            link->C2HCreditReturns(), link->C2HTickAcks(), link->C2HHeartbeats());
 
         if (arguments.rttSamples.value_or(0) != 0 && !link->Failed() &&
             !link->MeasureHeartbeatRtt(*arguments.rttSamples))

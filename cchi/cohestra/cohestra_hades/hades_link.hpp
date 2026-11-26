@@ -179,6 +179,10 @@ namespace Cohestra::Hades {
 
         uint64_t                H2CFramesPushed() const noexcept { return h2cFrames; }
         uint64_t                C2HFramesDrained() const noexcept { return c2hFrames; }
+        uint64_t                C2HTokenBatches() const noexcept { return c2hTokenBatches; }
+        uint64_t                C2HCreditReturns() const noexcept { return c2hCreditReturns; }
+        uint64_t                C2HTickAcks() const noexcept { return c2hTickAcks; }
+        uint64_t                C2HHeartbeats() const noexcept { return c2hHeartbeats; }
 
         const ManifestInfo&     Manifest() const noexcept { return manifest; }
         const ChannelInfo*      Channel(hades::ChannelId id) const noexcept { return manifest.Channel(id); }
@@ -287,6 +291,10 @@ namespace Cohestra::Hades {
 
         uint64_t    h2cFrames   = 0;
         uint64_t    c2hFrames   = 0;
+        uint64_t    c2hTokenBatches  = 0;
+        uint64_t    c2hCreditReturns = 0;
+        uint64_t    c2hTickAcks      = 0;
+        uint64_t    c2hHeartbeats    = 0;
 
         uint64_t    heartbeatCookie  = 0;
         uint32_t    heartbeatTag     = 0;

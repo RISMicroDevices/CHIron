@@ -569,11 +569,13 @@ namespace Cohestra::Hades {
                 }
                 ackSeen = true;
                 ackHwm  = h.cycle_tag;
+                ++c2hTickAcks;
                 break;
 
             case hades::FrameType::CreditReturn:
                 channelTicks[h.chan_id] = static_cast<uint64_t>(h.cycle_tag) + 1;
                 channelTicksSeen[h.chan_id] = true;
+                ++c2hCreditReturns;
                 break;
 
             case hades::FrameType::TokenBatch:
@@ -616,6 +618,7 @@ namespace Cohestra::Hades {
                         break;
                     }
 
+                ++c2hTokenBatches;
                 break;
             }
 
@@ -633,6 +636,7 @@ namespace Cohestra::Hades {
                         return;
                     }
                 heartbeatEchoed = true;
+                ++c2hHeartbeats;
                 break;
 
             case hades::FrameType::Error:
