@@ -298,3 +298,20 @@ LUNATIC_TEST(Stage10ProfileConfigChecksCompiledMetadata)
     LUNATIC_CHECK(configuration.model.options.dataCheckEnabled);
 #endif
 }
+
+LUNATIC_TEST(Stage10ProfileConfigControlsAxiWriteActivityRequirement)
+{
+    MapLoader loader;
+    LunaticIntegrationConfiguration configuration;
+
+    LUNATIC_CHECK(Load(loader, configuration));
+    LUNATIC_CHECK(!configuration.requireAxiWriteActivity);
+
+    loader.values["lunatic.axi.require.write"] = "0";
+    LUNATIC_CHECK(Load(loader, configuration));
+    LUNATIC_CHECK(!configuration.requireAxiWriteActivity);
+
+    loader.values["lunatic.axi.require.write"] = "1";
+    LUNATIC_CHECK(Load(loader, configuration));
+    LUNATIC_CHECK(configuration.requireAxiWriteActivity);
+}

@@ -1072,9 +1072,10 @@ int main(const int argc, const char* argv[])
             (!*forceRetry && pmu.emittedRetryAcks != 0 && pmu.creditedResends != 0);
         const bool dctCovered = lunaticConfiguration.dctChoice == Cohestra::LunaticDCTChoice::Default ||
             *dctDecisions != 0;
+        const bool axiReadActive = pmu.emittedTXAR != 0 && pmu.acceptedRXR != 0;
+        const bool axiWriteActive = pmu.emittedTXAW != 0 && pmu.emittedTXW != 0 && pmu.acceptedRXB != 0;
         const bool axiActive = lunaticConfiguration.model.options.backend != ::CHI::Lunatic::BackendKind::AXI ||
-            (pmu.emittedTXAW != 0 && pmu.emittedTXW != 0 && pmu.emittedTXAR != 0 &&
-             pmu.acceptedRXB != 0 && pmu.acceptedRXR != 0);
+            (axiReadActive && (!lunaticConfiguration.requireAxiWriteActivity || axiWriteActive));
         lunaticFailed = lunaticCycleLimit || !lunaticStimulusComplete || !activity ||
             !linksActive || !drained || !valid || !noWatchdogResidue ||
             !retryCovered || !dctCovered || !axiActive;

@@ -301,6 +301,7 @@ namespace {
         configuration.model.options = {};
         ReadBool(loader, "enable", configuration.enabled, ok);
         ReadBool(loader, "require.activity", configuration.requireActivity, ok);
+        ReadBool(loader, "axi.require.write", configuration.requireAxiWriteActivity, ok);
         ReadUInt32(loader, "drain.limit.cycles", configuration.drainCycleLimit, ok);
 
         uint32_t homeNodeId = configuration.model.homeNodeId;

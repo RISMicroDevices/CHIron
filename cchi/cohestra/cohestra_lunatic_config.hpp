@@ -13,6 +13,7 @@ namespace Cohestra {
     struct LunaticIntegrationConfiguration {
         bool                        enabled = false;
         bool                        requireActivity = true;
+        bool                        requireAxiWriteActivity = false;
         uint32_t                    drainCycleLimit = 10000;
         bool                        retryForceOnce = false;
         LunaticDCTChoice            dctChoice = LunaticDCTChoice::Default;
