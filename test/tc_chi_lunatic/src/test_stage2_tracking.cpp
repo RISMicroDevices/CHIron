@@ -242,6 +242,43 @@ LUNATIC_TEST(Stage2MemoryIdCanBeReleasedWithoutRetiringRequest)
     LUNATIC_CHECK(tracker.Validate());
 }
 
+LUNATIC_TEST(Stage2RequestIdCanBeReleasedWithoutRetiringTransaction)
+{
+    Tracker tracker(4);
+    Request oldRequest;
+    oldRequest.source = 4;
+    oldRequest.txnId = 3;
+    Transaction* oldTransaction = tracker.Allocate(oldRequest, 1);
+    LUNATIC_CHECK(oldTransaction != nullptr);
+    const TransactionHandle oldHandle = oldTransaction->handle;
+    LUNATIC_CHECK(tracker.BindDBID(oldHandle, 0));
+    LUNATIC_CHECK(!tracker.Allocate(oldRequest, 2));
+
+    LUNATIC_CHECK(tracker.ReleaseRequestId(oldHandle));
+    LUNATIC_CHECK(!tracker.ReleaseRequestId(oldHandle));
+    LUNATIC_CHECK(!tracker.FindRequest(4, 3));
+    LUNATIC_CHECK(tracker.FindDBID(4, 0) == oldTransaction);
+    LUNATIC_CHECK(tracker.Validate());
+
+    Request newRequest = oldRequest;
+    newRequest.address = 0x9000;
+    Transaction* newTransaction = tracker.Allocate(newRequest, 3);
+    LUNATIC_CHECK(newTransaction != nullptr);
+    LUNATIC_CHECK(newTransaction->handle != oldHandle);
+    const TransactionHandle newHandle = newTransaction->handle;
+    LUNATIC_CHECK(tracker.FindRequest(4, 3) == newTransaction);
+    LUNATIC_CHECK(tracker.FindDBID(4, 0) == oldTransaction);
+    LUNATIC_CHECK(tracker.Validate());
+
+    LUNATIC_CHECK(tracker.Retire(oldHandle));
+    LUNATIC_CHECK(tracker.FindRequest(4, 3) == newTransaction);
+    LUNATIC_CHECK(!tracker.FindDBID(4, 0));
+    LUNATIC_CHECK(tracker.Validate());
+    LUNATIC_CHECK(tracker.Retire(newHandle));
+    LUNATIC_CHECK(tracker.Empty());
+    LUNATIC_CHECK(tracker.Validate());
+}
+
 LUNATIC_TEST(Stage2HazardAgeOrderAndHeadOnlyRelease)
 {
     HazardGraph graph;
