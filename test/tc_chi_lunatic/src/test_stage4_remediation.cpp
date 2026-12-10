@@ -100,6 +100,54 @@ namespace {
 
 }
 
+LUNATIC_TEST(Stage4CopybackCompDBIDRespAllowsTxnIdReuse)
+{
+    for (const bool sameLine : { false, true })
+    {
+        Driver<Config256> driver;
+        const LineKey writeLine = LineKey::FromAddress(0x1c000, false);
+        const LineKey readLine = sameLine ? writeLine : LineKey::FromAddress(0x1c800, false);
+        const LineData writeData = RemedData(131);
+        const LineData initialReadData = RemedData(197);
+        driver.node.GetMemory().WriteFull(readLine, initialReadData);
+
+        LUNATIC_CHECK(driver.node.PushRXREQ(
+            driver.Request(CHI::Eb::Opcodes::REQ::WriteBackFull, 4, 130, writeLine.address)));
+        auto completion = driver.NextRSP(CHI::Eb::Opcodes::RSP::CompDBIDResp);
+        LUNATIC_CHECK(completion.TxnID() == 130);
+
+        LUNATIC_CHECK(driver.node.PushRXREQ(
+            driver.Request(CHI::Eb::Opcodes::REQ::ReadUnique, 4, 130, readLine.address, true)));
+        driver.Tick();
+        LUNATIC_CHECK(driver.node.GetErrors().empty());
+
+        driver.WriteData(4, 130, completion.DBID(), writeData, RemedEnables(),
+                         CHI::Eb::Opcodes::DAT::CopyBackWrData, CHI::Eb::Resps::CopyBackWrData_UD_PD);
+        const LineData expected = sameLine ? writeData : initialReadData;
+        LineData actual{};
+        DataBufferId readDbid = 0;
+        for (size_t beat = 0; beat < 2; ++beat)
+        {
+            auto data = driver.NextDAT(CHI::Eb::Opcodes::DAT::CompData);
+            LUNATIC_CHECK(data.TgtID() == 4 && data.TxnID() == 130);
+            LUNATIC_CHECK(data.DataID() == beat * 2);
+            readDbid = data.DBID();
+            const size_t offset = size_t(data.DataID()) * 16;
+            for (size_t index = 0; index < 32; ++index)
+                actual[offset + index] = uint8_t(data.Data()[index / 8] >> ((index % 8) * 8));
+        }
+        LUNATIC_CHECK(actual == expected);
+        driver.CompAck(4, readDbid);
+        driver.Quiesce();
+        LUNATIC_CHECK(driver.node.GetErrors().empty());
+        const auto home = driver.node.InspectHome(writeLine);
+        if (home.valid)
+            LUNATIC_CHECK(home.data == writeData);
+        else
+            LUNATIC_CHECK(driver.node.GetMemory().Read(writeLine) == writeData);
+    }
+}
+
 LUNATIC_TEST(Stage4ReadOncePassDirtySurvivesVictim)
 {
     ReadOnceDirtyPolicy(PolicyKind::NINE);
