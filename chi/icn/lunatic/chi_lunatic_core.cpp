@@ -1012,8 +1012,8 @@ namespace CHI::Lunatic {
             }
             case Phase::Hazard:
             {
-                if (!Bank(transaction).hazards.IsHead(transaction.handle, transaction.request.Line()) ||
-                    (flow.victimLinked && !Bank(flow.victimLine).hazards.IsHead(transaction.handle, flow.victimLine)))
+                if (!Bank(transaction).hazards.Acquire(transaction.handle, transaction.request.Line()) ||
+                    (flow.victimLinked && !Bank(flow.victimLine).hazards.Acquire(transaction.handle, flow.victimLine)))
                 {
                     transaction.wait = WaitReason::SameLine;
                     transaction.readyTime = time;
@@ -1172,9 +1172,10 @@ namespace CHI::Lunatic {
         ReleaseResponse(*transaction);
         ReleaseBackendOperation(*transaction);
         ReleaseRefill(*transaction);
-        Bank(transaction->request.Line()).hazards.Remove(handle, transaction->request.Line());
-        if (flow.victimLinked)
-            Bank(flow.victimLine).hazards.Remove(handle, flow.victimLine);
+        if (!Bank(transaction->request.Line()).hazards.Remove(handle, transaction->request.Line()))
+            Error(handle, "requester hazard entry missing at retirement");
+        if (flow.victimLinked && !Bank(flow.victimLine).hazards.Remove(handle, flow.victimLine))
+            Error(handle, "victim hazard entry missing at retirement");
         ++pmu.retiredTransactions;
 
         Event event;

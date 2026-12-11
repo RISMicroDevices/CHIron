@@ -1635,7 +1635,7 @@ namespace {
         TIMING_CHECK(row, transaction.pendingSnoops.empty());
         TIMING_CHECK(row, flow.victimDirty && flow.victimData == victimUpdate);
         TIMING_CHECK(row, !impl.CompleteVictim(transaction));
-        TIMING_CHECK(row, flow.spillPending && flow.victimPending);
+        TIMING_CHECK(row, flow.spillPending && flow.victimPending && flow.victimLinked);
         TIMING_CHECK(row, flow.backendOperationOwned);
         TIMING_CHECK(row, flow.spillLine == victim && flow.spillData == victimUpdate);
         Time completed = snoopAccepted;

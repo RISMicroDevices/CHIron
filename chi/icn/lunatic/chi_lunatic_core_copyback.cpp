@@ -451,6 +451,19 @@ namespace CHI::Lunatic {
         return choose();
     }
 
+    bool Core::Impl::LinkVictimHazard(Transaction& transaction)
+    {
+        FlowState& flow = flows.at(transaction.handle);
+        if (Bank(flow.victimLine).hazards.Append(transaction.handle, flow.victimLine, transaction.actionAge))
+            return true;
+
+        Error(transaction.handle, "duplicate victim hazard gate");
+        transaction.canceled = true;
+        transaction.phase = Phase::Commit;
+        transaction.readyTime = time;
+        return false;
+    }
+
     bool Core::Impl::PrepareSnoopFilterCapacity(Transaction& transaction)
     {
         const LineKey line = transaction.request.Line();
@@ -490,15 +503,16 @@ namespace CHI::Lunatic {
         }
         flow.victimDataValid = true;
 
-        Bank(flow.victimLine).hazards.Append(transaction.handle, flow.victimLine, transaction.actionAge);
-        flow.victimLinked = true;
+        flow.victimLinked = LinkVictimHazard(transaction);
+        if (!flow.victimLinked)
+            return false;
         flow.snoopLine = flow.victimLine;
         flow.snoopForVictim = true;
         transaction.snoopTargets = SnoopTargets(flow.victimLine);
         transaction.pendingSnoops.clear();
         transaction.snoopsRequired = !transaction.snoopTargets.empty();
         flow.nextSnoop = 0;
-        if (!Bank(flow.victimLine).hazards.IsHead(transaction.handle, flow.victimLine))
+        if (!Bank(flow.victimLine).hazards.Acquire(transaction.handle, flow.victimLine))
         {
             pmu.RecordStall(WaitReason::SameLine);
             return false;
@@ -541,8 +555,9 @@ namespace CHI::Lunatic {
 
         if (!flow.victimLinked)
         {
-            Bank(flow.victimLine).hazards.Append(transaction.handle, flow.victimLine, transaction.actionAge);
-            flow.victimLinked = true;
+            flow.victimLinked = LinkVictimHazard(transaction);
+            if (!flow.victimLinked)
+                return false;
         }
 
         PolicyContext context;
@@ -563,7 +578,7 @@ namespace CHI::Lunatic {
             return false;
         }
 
-        if (!Bank(flow.victimLine).hazards.IsHead(transaction.handle, flow.victimLine))
+        if (!Bank(flow.victimLine).hazards.Acquire(transaction.handle, flow.victimLine))
         {
             pmu.RecordStall(WaitReason::SameLine);
             return false;
@@ -585,8 +600,11 @@ namespace CHI::Lunatic {
         auto discardVictim = [&] {
             ReleaseSnoopWave(transaction);
             if (flow.victimLinked)
-                Bank(flow.victimLine).hazards.Release(transaction.handle, flow.victimLine);
-            flow.victimLinked = false;
+            {
+                if (!Bank(flow.victimLine).hazards.Remove(transaction.handle, flow.victimLine))
+                    Error(transaction.handle, "victim hazard entry missing at completion");
+                flow.victimLinked = false;
+            }
             flow.victimPending = false;
             flow.victimSnoopFilterOnly = false;
             flow.victimDataValid = false;

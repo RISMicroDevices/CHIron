@@ -351,6 +351,45 @@ LUNATIC_TEST(Stage2HazardVictimDependencyLifetime)
     LUNATIC_CHECK(graph.Validate());
 }
 
+LUNATIC_TEST(Stage2HazardAcquirePinsOwnerUntilNormalRelease)
+{
+    HazardGraph graph;
+    const LineKey line = LineKey::FromAddress(0x1234, false);
+    const LineKey otherLine = LineKey::FromAddress(0x2234, false);
+
+    LUNATIC_CHECK(graph.Add(3, line, 985));
+    LUNATIC_CHECK(graph.Add(8, line, 990));
+    LUNATIC_CHECK(graph.Acquire(3, line));
+    LUNATIC_CHECK(graph.Acquire(3, line));
+    LUNATIC_CHECK(graph.Add(1, line, 984));
+    LUNATIC_CHECK((graph.Order(line) == std::vector<TransactionHandle>{ 3, 1, 8 }));
+    LUNATIC_CHECK(graph.IsHead(3, line));
+    LUNATIC_CHECK(!graph.Acquire(1, line));
+    LUNATIC_CHECK(graph.Validate());
+
+    LUNATIC_CHECK(graph.Add(4, line, 980));
+    LUNATIC_CHECK((graph.Order(line) == std::vector<TransactionHandle>{ 3, 4, 1, 8 }));
+    LUNATIC_CHECK(graph.Validate());
+    LUNATIC_CHECK(graph.Release(3, line));
+    LUNATIC_CHECK(graph.Acquire(4, line));
+    LUNATIC_CHECK(graph.Release(4, line));
+    LUNATIC_CHECK(graph.Acquire(1, line));
+    LUNATIC_CHECK(graph.Release(1, line));
+    LUNATIC_CHECK(graph.Release(8, line));
+    LUNATIC_CHECK(!graph.Has(line));
+    LUNATIC_CHECK(graph.Validate());
+
+    LUNATIC_CHECK(graph.Append(3, otherLine, 985));
+    LUNATIC_CHECK(graph.Acquire(3, otherLine));
+    LUNATIC_CHECK(graph.Append(1, otherLine, 984));
+    LUNATIC_CHECK((graph.Order(otherLine) == std::vector<TransactionHandle>{ 3, 1 }));
+    LUNATIC_CHECK(graph.Release(3, otherLine));
+    LUNATIC_CHECK(graph.Acquire(1, otherLine));
+    LUNATIC_CHECK(graph.Remove(1, otherLine));
+    LUNATIC_CHECK(!graph.Has(otherLine));
+    LUNATIC_CHECK(graph.Validate());
+}
+
 LUNATIC_TEST(Stage2ArbiterUsesDeterministicAgeOrder)
 {
     Arbiter arbiter;

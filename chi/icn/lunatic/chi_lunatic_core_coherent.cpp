@@ -101,7 +101,7 @@ namespace CHI::Lunatic {
 
         if (flow.victimPending)
         {
-            if (flow.victimLinked && !Bank(flow.victimLine).hazards.IsHead(transaction.handle, flow.victimLine))
+            if (flow.victimLinked && !Bank(flow.victimLine).hazards.Acquire(transaction.handle, flow.victimLine))
             {
                 transaction.readyTime = time;
                 return;

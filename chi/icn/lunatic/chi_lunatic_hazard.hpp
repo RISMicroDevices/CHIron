@@ -13,12 +13,14 @@ namespace CHI::Lunatic {
             TransactionHandle handle = INVALID_TRANSACTION;
             Time              age = 0;
             bool              victim = false;
+            bool              acquired = false;
         };
 
         std::map<LineKey, std::vector<Entry>> lines;
 
     public:
         bool                         Add(TransactionHandle handle, const LineKey& line, Time age);
+        bool                         Acquire(TransactionHandle handle, const LineKey& line);
         bool                         Append(TransactionHandle handle, const LineKey& line, Time age);
         bool                         IsHead(TransactionHandle handle, const LineKey& line) const noexcept;
         bool                         Has(const LineKey& line) const noexcept;

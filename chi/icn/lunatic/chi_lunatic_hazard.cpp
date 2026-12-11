@@ -17,13 +17,25 @@ namespace CHI::Lunatic {
                 return false;
         }
 
-        auto position = std::lower_bound(entries.begin(), entries.end(), Entry{ handle, age },
+        auto insertionBegin = entries.begin();
+        if (!entries.empty() && entries.front().acquired)
+            ++insertionBegin;
+        auto position = std::lower_bound(insertionBegin, entries.end(), Entry{ handle, age },
                                          [](const Entry& left, const Entry& right) {
             if (left.age != right.age)
                 return left.age < right.age;
             return left.handle < right.handle;
         });
         entries.insert(position, Entry{ handle, age });
+        return true;
+    }
+
+    bool HazardGraph::Acquire(TransactionHandle handle, const LineKey& line)
+    {
+        auto it = lines.find(line);
+        if (it == lines.end() || it->second.empty() || it->second.front().handle != handle)
+            return false;
+        it->second.front().acquired = true;
         return true;
     }
 
@@ -131,6 +143,8 @@ namespace CHI::Lunatic {
                 for (size_t earlier = 0; earlier < index; ++earlier)
                     if (entries[earlier].handle == current.handle)
                         return false;
+                if (index == 0 && current.acquired)
+                    continue;
                 if (current.victim)
                     continue;
                 if (previous && (previous->age > current.age ||

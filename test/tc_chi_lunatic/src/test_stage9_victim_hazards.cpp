@@ -177,11 +177,10 @@ LUNATIC_TEST(Stage9VictimWaitsForActiveCopyback)
     LUNATIC_CHECK(!impl.flows.at(older->handle).victimPending);
     LUNATIC_CHECK(impl.Bank(copyback).directory.Find(copyback));
 
-    LUNATIC_CHECK(impl.Bank(copyback).hazards.Release(active->handle, copyback));
+    impl.Retire(active->handle);
     LUNATIC_CHECK(impl.PrepareHomeCommit(*older));
     LUNATIC_CHECK(impl.memory.Read(copyback) == copybackLatest);
 
-    impl.Retire(active->handle);
     impl.Retire(older->handle);
     LUNATIC_CHECK(impl.ValidateInvariants());
     LUNATIC_CHECK(impl.errors.empty());
@@ -257,7 +256,7 @@ LUNATIC_TEST(Stage9VictimResponseDoesNotReleaseSnoopFilterWayEarly)
     LUNATIC_CHECK(impl.Bank(replacement).hazards.Add(competing->handle, replacement, competing->actionAge));
     LUNATIC_CHECK(!impl.PrepareHomeCommit(*competing));
 
-    LUNATIC_CHECK(impl.Bank(victim).hazards.Release(blocker->handle, victim));
+    impl.Retire(blocker->handle);
     LUNATIC_CHECK(impl.CompleteVictim(*operation));
     LUNATIC_CHECK(impl.memory.Read(victim) == latest);
     LUNATIC_CHECK(impl.PrepareHomeCommit(*competing));

@@ -712,6 +712,7 @@ namespace CHI::Lunatic {
 
         bool      PrepareHomeCommit(Transaction& transaction);
         bool      PrepareSnoopFilterCapacity(Transaction& transaction);
+        bool      LinkVictimHazard(Transaction& transaction);
         size_t    ChooseVictim(TransactionHandle handle, VictimDomain domain, const LineKey& line);
         bool      PrepareVictim(Transaction& transaction);
         bool      CompleteVictim(Transaction& transaction);
