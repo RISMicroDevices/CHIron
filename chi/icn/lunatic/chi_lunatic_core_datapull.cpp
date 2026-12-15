@@ -19,17 +19,24 @@ namespace CHI::Lunatic {
 
     }
 
-    bool Core::Impl::CreateDataPullTransaction(Transaction& transaction, NodeId stashee,
-                                               DataBufferId dbid, uint8_t qos, uint8_t traceTag)
+    bool Core::Impl::PrepareDataPullTransaction(Transaction& transaction, NodeId stashee,
+                                                DataBufferId dbid, uint8_t qos, uint8_t traceTag)
     {
+        FlowState& flow = flows.at(transaction.handle);
+        if (flow.dataPullPending || flow.dataPullRunning)
+        {
+            Error(transaction.handle, "duplicate DataPull subflow");
+            return false;
+        }
         const auto parentClass = ClassifyRequest(transaction.request.opcode);
-        const bool writeStash = parentClass == RequestClass::ImmediateWrite;
-        Request request;
+        flow.dataPullWriteStash = parentClass == RequestClass::ImmediateWrite;
+        flow.dataPullHomeDataAvailable = transaction.homeHit;
+        Request& request = flow.dataPullRequest;
         request.source = stashee;
         request.target = nodeId;
         request.txnId = dbid;
         request.address = transaction.request.address;
-        request.opcode = !writeStash && IsSharedIndependentStash(transaction.request.opcode)
+        request.opcode = !flow.dataPullWriteStash && IsSharedIndependentStash(transaction.request.opcode)
             ? CHI::Eb::Opcodes::REQ::ReadNotSharedDirty : CHI::Eb::Opcodes::REQ::ReadUnique;
         request.size = 6;
         request.qos = qos;
@@ -39,48 +46,53 @@ namespace CHI::Lunatic {
         request.nonSecure = transaction.request.nonSecure;
         request.allowRetry = false;
         request.expCompAck = true;
-
-        const Time age = nextAge++;
-        Transaction* implied = tracker.Allocate(request, age);
-        if (!implied)
-        {
-            Error(transaction.handle, "duplicate DataPull requester transaction ID");
-            return false;
-        }
-        ++pmu.admittedTransactions;
-        BankState& bank = Bank(*implied);
-        ++bank.activeOriginals;
-
-        FlowState flow;
-        flow.separatedResponse = options.separatedReadResponse;
-        flow.separatedBackendRead = options.separatedBackendRead;
-        flow.dmtActive = options.dmtEnabled && options.backend == BackendKind::CHI && !writeStash;
-        flow.dataPullParent = transaction.handle;
-        flow.dataPullWriteStash = writeStash;
-        flow.dataPullHomeDataAvailable = transaction.homeHit;
-        flows.emplace(implied->handle, std::move(flow));
-        if (!ordering.Add(*implied))
-        {
-            Error(transaction.handle, "duplicate DataPull ordering gate");
-            --bank.activeOriginals;
-            tracker.Retire(implied->handle);
-            flows.erase(implied->handle);
-            return false;
-        }
-        if (!bank.hazards.Add(implied->handle, implied->request.Line(), implied->actionAge))
-        {
-            Error(transaction.handle, "duplicate DataPull hazard gate");
-            --bank.activeOriginals;
-            ordering.Release(implied->handle);
-            tracker.Retire(implied->handle);
-            flows.erase(implied->handle);
-            return false;
-        }
-        flows.at(transaction.handle).dataPullChildren.push_back(implied->handle);
-        implied->readyTime = ScheduleResult(*implied, SchedulePoint::RequestBuffer,
-            bank.pipeline.SaturatingAdd(time, 1));
-        implied->phase = Phase::Receive;
+        flow.dataPullPending = true;
         return true;
+    }
+
+    void Core::Impl::StartDataPullTransaction(Transaction& transaction)
+    {
+        FlowState& flow = flows.at(transaction.handle);
+        if (flow.allocatedDBIDValid)
+            (void)snoopIdAllocator.Release(flow.allocatedDBID);
+        (void)tracker.UnbindDBID(transaction.request.source, transaction.dbid);
+        auto implied = std::make_unique<Transaction>(transaction.handle, flow.dataPullRequest,
+                                                     transaction.actionAge);
+        if (!tracker.AttachDataPull(transaction.handle, std::move(implied)))
+        {
+            flow.dataPullPending = false;
+            Error(transaction.handle, "unable to attach DataPull subflow");
+            transaction.canceled = true;
+            transaction.phase = Phase::Commit;
+            transaction.readyTime = time;
+            return;
+        }
+
+        FlowState next;
+        next.requestBufferOwned = flow.requestBufferOwned;
+        next.snoopWaveOwned = flow.snoopWaveOwned;
+        next.responseOwned = flow.responseOwned;
+        next.backendOperationOwned = flow.backendOperationOwned;
+        next.baselineOperationOwned = flow.baselineOperationOwned;
+        next.assignedClass = flow.assignedClass;
+        next.classOwned = flow.classOwned;
+        next.baselineLine = flow.baselineLine;
+        next.snoopLine = flow.snoopLine;
+        next.victimLinked = flow.victimLinked;
+        next.victimLine = flow.victimLine;
+        next.separatedResponse = options.separatedReadResponse;
+        next.separatedBackendRead = options.separatedBackendRead;
+        next.dmtActive = options.dmtEnabled && options.backend == BackendKind::CHI &&
+            !flow.dataPullWriteStash;
+        next.dataPullRunning = true;
+        next.dataPullWriteStash = flow.dataPullWriteStash;
+        next.dataPullHomeDataAvailable = transaction.homeHit;
+        flows.at(transaction.handle) = std::move(next);
+
+        Transaction& active = *tracker.Find(transaction.handle);
+        active.phase = Phase::Receive;
+        active.readyTime = ScheduleResult(active, SchedulePoint::RequestBuffer,
+            Bank(active).pipeline.SaturatingAdd(time, 1));
     }
 
     bool Core::Impl::HandleDataPullResponse(Transaction& transaction, const Response& flit)
@@ -119,7 +131,7 @@ namespace CHI::Lunatic {
             return true;
         }
         flow.dataPullIds.emplace(stashee, dbid);
-        if (!CreateDataPullTransaction(transaction, stashee, dbid, qos, traceTag))
+        if (!PrepareDataPullTransaction(transaction, stashee, dbid, qos, traceTag))
         {
             flow.dataPullIds.erase(stashee);
             return false;

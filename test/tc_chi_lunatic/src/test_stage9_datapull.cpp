@@ -557,3 +557,336 @@ LUNATIC_TEST(Stage9DataPullPreciseResponseMatrix)
     };
     LUNATIC_CHECK(IsOrdinarySnoopResponseLegal({ CacheState::UC }, cleanData));
 }
+
+namespace {
+
+    void CheckParentCapacity(Options options)
+    {
+        options.strategy.immediateResponse = ImmediateResponseKind::EarlyDBID;
+        bool forceRetry = true;
+        TestDriver driver(options);
+        const LineKey stashLine = LineKey::FromAddress(0x7d400, false);
+        const LineKey writeLine = LineKey::FromAddress(0x7d540, false);
+        const LineData expected = DataPullPattern(0x31);
+        driver.node.GetMemory().WriteFull(stashLine, expected);
+        PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, stashLine.address));
+        const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+
+        if (options.retryEnabled)
+        {
+            driver.node.GetEvents()->OnRequestAdmission.Register(
+                Gravity::MakeListener<RequestAdmissionEvent>("parent-datapull-capacity-retry", 0,
+                    [&](RequestAdmissionEvent& event) {
+                        if (forceRetry && event.request.opcode == CHI::Eb::Opcodes::REQ::WriteNoSnpFull)
+                        {
+                            forceRetry = false;
+                            event.RequestRetry();
+                        }
+                    }));
+        }
+        auto secondRequest = driver.Request(CHI::Eb::Opcodes::REQ::WriteNoSnpFull, 6, 20, writeLine.address);
+        PushStashRequest(driver, secondRequest);
+        driver.Until([&] { return static_cast<bool>(driver.node.PeekTXRSP()); });
+        const auto initialResponse = driver.node.PopTXRSP();
+        LUNATIC_CHECK(initialResponse);
+        TransactionId secondTxn = 20;
+        if (initialResponse->Opcode() == CHI::Eb::Opcodes::RSP::RetryAck)
+        {
+            driver.NextRSP(CHI::Eb::Opcodes::RSP::PCrdGrant);
+            secondTxn = 21;
+            secondRequest.TxnID() = secondTxn;
+            secondRequest.AllowRetry() = 0;
+            secondRequest.PCrdType() = initialResponse->PCrdType();
+            PushStashRequest(driver, secondRequest);
+        }
+        else
+            LUNATIC_CHECK(initialResponse->Opcode() == CHI::Eb::Opcodes::RSP::DBIDResp);
+        const auto dbid = initialResponse->Opcode() == CHI::Eb::Opcodes::RSP::DBIDResp
+            ? *initialResponse : driver.NextRSP(CHI::Eb::Opcodes::RSP::DBIDResp);
+        SendDataPullRSP(driver, snoop, 0x37);
+        CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+        LUNATIC_CHECK(driver.node.ValidateInvariants());
+        CheckImpliedData(driver, 5, 0x37, expected);
+
+        driver.WriteData(6, secondTxn, dbid.DBID(), DataPullPattern(0xa3), FullDataPullEnables(),
+            CHI::Eb::Opcodes::DAT::NonCopyBackWrData);
+        driver.NextRSP(CHI::Eb::Opcodes::RSP::Comp);
+        driver.Quiesce();
+        LUNATIC_CHECK(driver.node.GetErrors().empty());
+        LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 2);
+        LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 2);
+    }
+
+    void RespondToParentSnoop(TestDriver& driver, const TestDriver::SNP& snoop, const LineData& data)
+    {
+        const LineKey line = LineKey::FromAddress(snoop.flit.Addr(), snoop.flit.NS());
+        if (IsDirty(driver.node.InspectRequester(line, snoop.target)))
+        {
+            driver.WriteData(snoop.target, snoop.flit.TxnID(), snoop.flit.TxnID(), data,
+                FullDataPullEnables(), CHI::Eb::Opcodes::DAT::SnpRespData,
+                CHI::Eb::Resps::SnpRespData_I_PD);
+            return;
+        }
+        RSP response{};
+        response.SrcID() = snoop.target;
+        response.TgtID() = 2;
+        response.TxnID() = snoop.flit.TxnID();
+        response.Opcode() = CHI::Eb::Opcodes::RSP::SnpResp;
+        response.Resp() = CHI::Eb::Resps::SnpResp_I;
+        LUNATIC_CHECK(driver.node.PushRXRSP(response));
+        driver.Tick();
+    }
+
+    void CheckParentWriteStash()
+    {
+        Options options;
+        options.transactionLimit = 1;
+        options.retryEnabled = false;
+        options.strategy.immediateResponse = ImmediateResponseKind::EarlyDBID;
+        TestDriver driver(options);
+        const LineKey line = LineKey::FromAddress(0x7db00, false);
+        const LineData initial = DataPullPattern(0x51);
+        const LineData update = DataPullPattern(0xa7);
+        driver.node.GetMemory().WriteFull(line, initial);
+        PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::WriteUniquePtlStash, 10, line.address));
+        const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpUniqueStash);
+        SendDataPullDAT(driver, snoop, 0x37, initial);
+
+        const auto dbidResponse = driver.NextRSP(CHI::Eb::Opcodes::RSP::DBIDResp);
+        ByteEnables enables{};
+        for (size_t index = 7; index < 23; ++index)
+            enables[index] = 1;
+        driver.WriteData(4, 10, dbidResponse.DBID(), update, enables,
+            CHI::Eb::Opcodes::DAT::NonCopyBackWrData);
+        driver.NextRSP(CHI::Eb::Opcodes::RSP::Comp);
+        LineData expected = initial;
+        for (size_t index = 0; index < expected.size(); ++index)
+            if (enables[index])
+                expected[index] = update[index];
+        CheckImpliedData(driver, 5, 0x37, expected);
+        driver.Quiesce();
+        LUNATIC_CHECK(driver.node.GetErrors().empty());
+        LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 1);
+        LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 1);
+    }
+
+}
+
+LUNATIC_TEST(Stage11ParentDataPullCapacity)
+{
+    Options options;
+    options.transactionLimit = 2;
+    options.retryEnabled = false;
+    CheckParentCapacity(options);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullCapacityBanked)
+{
+    Options options;
+    options.transactionLimit = 2;
+    options.structure.bankCount = 2;
+    options.retryEnabled = false;
+    CheckParentCapacity(options);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullCapacityRetry)
+{
+    Options options;
+    options.transactionLimit = 2;
+    options.retryEnabled = true;
+    CheckParentCapacity(options);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullSingleEntry)
+{
+    Options options;
+    options.transactionLimit = 1;
+    options.retryEnabled = false;
+    TestDriver driver(options);
+    const LineKey line = LineKey::FromAddress(0x7d600, false);
+    const LineData expected = DataPullPattern(0x41);
+    driver.node.GetMemory().WriteFull(line, expected);
+    PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, line.address));
+    const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    SendDataPullRSP(driver, snoop, 0x37);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+    LUNATIC_CHECK(driver.node.ValidateInvariants());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 0);
+    CheckImpliedData(driver, 5, 0x37, expected);
+    driver.Quiesce();
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 1);
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 1);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullMultipleParents)
+{
+    Options options;
+    options.transactionLimit = 2;
+    options.retryEnabled = false;
+    TestDriver driver(options);
+    const LineKey firstLine = LineKey::FromAddress(0x7d700, false);
+    const LineKey secondLine = LineKey::FromAddress(0x7d800, false);
+    const LineData firstData = DataPullPattern(0x51);
+    const LineData secondData = DataPullPattern(0x71);
+    driver.node.GetMemory().WriteFull(firstLine, firstData);
+    driver.node.GetMemory().WriteFull(secondLine, secondData);
+
+    PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, firstLine.address));
+    const auto firstSnoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 11, secondLine.address));
+    const auto secondSnoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    SendDataPullRSP(driver, firstSnoop, 0x37);
+    SendDataPullRSP(driver, secondSnoop, 0x38);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+    CheckImpliedData(driver, 5, 0x37, firstData);
+    CheckImpliedData(driver, 5, 0x38, secondData);
+    driver.Quiesce();
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 2);
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 2);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullSameLineAtomicity)
+{
+    Options options;
+    options.transactionLimit = 2;
+    options.retryEnabled = false;
+    TestDriver driver(options);
+    const LineKey line = LineKey::FromAddress(0x7da00, false);
+    const LineData expected = DataPullPattern(0x81);
+    driver.node.GetMemory().WriteFull(line, expected);
+    PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, line.address));
+    const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    PushStashRequest(driver, driver.Request(CHI::Eb::Opcodes::REQ::MakeUnique, 6, 20, line.address));
+    driver.Until([&] { return driver.node.GetPerformanceCounters().admittedTransactions == 2; });
+    SendDataPullRSP(driver, snoop, 0x37);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+    LUNATIC_CHECK(driver.node.ValidateInvariants());
+
+    CheckImpliedData(driver, 5, 0x37, expected);
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 1);
+    const auto makeUniqueSnoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpUnique);
+    LUNATIC_CHECK(makeUniqueSnoop.target == 5);
+    RespondToParentSnoop(driver, makeUniqueSnoop, expected);
+    const auto comp = driver.NextRSP(CHI::Eb::Opcodes::RSP::Comp);
+    LUNATIC_CHECK(comp.TgtID() == 6);
+    driver.CompAck(6, comp.DBID());
+    driver.Quiesce();
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 2);
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 2);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullReset)
+{
+    Options options;
+    options.transactionLimit = 1;
+    options.retryEnabled = false;
+    TestDriver driver(options);
+    const LineKey line = LineKey::FromAddress(0x7d900, false);
+    const LineData expected = DataPullPattern(0x61);
+    driver.node.GetMemory().WriteFull(line, expected);
+    PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, line.address));
+    const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    SendDataPullRSP(driver, snoop, 0x37);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+
+    driver.node.Reset();
+    driver.now = 0;
+    LUNATIC_CHECK(driver.node.Drain());
+    LUNATIC_CHECK(!driver.node.HasInflight());
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters() == PerformanceCounters{});
+
+    driver.node.GetMemory().WriteFull(line, expected);
+    PushStashRequest(driver, StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, line.address));
+    const auto replaySnoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    SendDataPullRSP(driver, replaySnoop, 0x37);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+    CheckImpliedData(driver, 5, 0x37, expected);
+    driver.Quiesce();
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+}
+
+LUNATIC_TEST(Stage11ParentDataPullWriteStashSingleEntry)
+{
+    CheckParentWriteStash();
+}
+
+LUNATIC_TEST(Stage11ParentDataPullOriginalCompAck)
+{
+    Options options;
+    options.transactionLimit = 1;
+    options.retryEnabled = false;
+    options.strategy.immediateResponse = ImmediateResponseKind::EarlyDBID;
+    TestDriver driver(options);
+    const LineKey line = LineKey::FromAddress(0x7dc00, false);
+    const LineData initial = DataPullPattern(0x51);
+    const LineData update = DataPullPattern(0xa7);
+    driver.node.GetMemory().WriteFull(line, initial);
+    auto request = StashRequest(driver, CHI::Eb::Opcodes::REQ::WriteUniquePtlStash, 10, line.address);
+    request.ExpCompAck() = 1;
+    request.Order() = 2;
+    PushStashRequest(driver, request);
+    const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpUniqueStash);
+    SendDataPullDAT(driver, snoop, 0x37, initial);
+
+    const auto dbidResponse = driver.NextRSP(CHI::Eb::Opcodes::RSP::DBIDRespOrd);
+    ByteEnables enables{};
+    for (size_t index = 7; index < 23; ++index)
+        enables[index] = 1;
+    driver.WriteData(4, 10, dbidResponse.DBID(), update, enables,
+        CHI::Eb::Opcodes::DAT::NonCopyBackWrData);
+    for (size_t cycle = 0; cycle < 4; ++cycle)
+    {
+        driver.Tick();
+        LUNATIC_CHECK(!driver.node.PeekTXRSP());
+        LUNATIC_CHECK(!driver.node.PeekTXDAT());
+    }
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 0);
+
+    driver.CompAck(4, dbidResponse.DBID());
+    const auto comp = driver.NextRSP(CHI::Eb::Opcodes::RSP::Comp);
+    LUNATIC_CHECK(comp.TgtID() == 4);
+    LUNATIC_CHECK(driver.node.ValidateInvariants());
+    LineData expected = initial;
+    for (size_t index = 0; index < expected.size(); ++index)
+        if (enables[index])
+            expected[index] = update[index];
+    CheckImpliedData(driver, 5, 0x37, expected);
+    driver.Quiesce();
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 1);
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 1);
+}
+
+LUNATIC_TEST(Stage11ParentDataPullClassedProfile)
+{
+    Options options = MakeType7Options();
+    options.transactionLimit = 16;
+    options.structure.reservedTransactionEntries = 0;
+    options.backend = BackendKind::Internal;
+    options.dmtEnabled = false;
+    options.dctEnabled = false;
+    options.retryEnabled = false;
+    options.poisonEnabled = false;
+    options.dataCheckEnabled = false;
+    TestDriver driver(options);
+    const LineKey line = LineKey::FromAddress(0x7dd00, false);
+    const LineData expected = DataPullPattern(0x91);
+    driver.node.GetMemory().WriteFull(line, expected);
+    auto request = StashRequest(driver, CHI::Eb::Opcodes::REQ::StashOnceShared, 10, line.address);
+    request.QoS() = 15;
+    PushStashRequest(driver, request);
+    const auto snoop = driver.NextSNP(CHI::Eb::Opcodes::SNP::SnpStashShared);
+    SendDataPullRSP(driver, snoop, 0x37);
+    CheckIndependentResponse(driver, CHI::Eb::Opcodes::REQ::StashOnceShared);
+    LUNATIC_CHECK(driver.node.ValidateInvariants());
+    CheckImpliedData(driver, 5, 0x37, expected);
+    driver.Quiesce();
+    LUNATIC_CHECK(driver.node.GetErrors().empty());
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().admittedTransactions == 1);
+    LUNATIC_CHECK(driver.node.GetPerformanceCounters().retiredTransactions == 1);
+}

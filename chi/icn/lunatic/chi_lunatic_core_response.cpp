@@ -705,6 +705,14 @@ namespace CHI::Lunatic {
                 return;
             }
         }
+        if (flow.dataPullPending &&
+            (!RequiresTransactionCompAck(transaction) || transaction.Complete(COMPLETE_COMPACK)))
+        {
+            transaction.Mark(COMPLETE_RESPONSE);
+            ReleaseResponseIfComplete(transaction);
+            StartDataPullTransaction(transaction);
+            return;
+        }
         transaction.Mark(COMPLETE_RESPONSE);
         transaction.wait = RequiresTransactionCompAck(transaction) && !transaction.Complete(COMPLETE_COMPACK)
             ? WaitReason::CompAck : WaitReason::None;

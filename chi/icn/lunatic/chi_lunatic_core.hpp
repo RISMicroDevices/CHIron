@@ -93,9 +93,9 @@ namespace CHI::Lunatic {
                                    snoopIds;
         std::map<NodeId, DataBufferId>
                                    dataPullIds;
-        std::vector<TransactionHandle>
-                                   dataPullChildren;
-        TransactionHandle            dataPullParent = INVALID_TRANSACTION;
+        Request                    dataPullRequest{};
+        bool                       dataPullPending = false;
+        bool                       dataPullRunning = false;
         bool                       dataPullWriteStash = false;
         bool                       dataPullHomeDataAvailable = false;
         bool                       readReceiptSent = false;
@@ -695,8 +695,9 @@ namespace CHI::Lunatic {
         bool       EmitSnoops(Transaction& transaction);
         void       ProcessSnoopRSP(Transaction& transaction, const Response& flit);
         void       ProcessSnoopDAT(Transaction& transaction, const Data& flit);
-        bool       CreateDataPullTransaction(Transaction& transaction, NodeId stashee,
-                                             DataBufferId dbid, uint8_t qos, uint8_t traceTag);
+        bool       PrepareDataPullTransaction(Transaction& transaction, NodeId stashee,
+                                              DataBufferId dbid, uint8_t qos, uint8_t traceTag);
+        void       StartDataPullTransaction(Transaction& transaction);
         bool       HandleDataPullResponse(Transaction& transaction, const Response& flit);
         bool       HandleDataPullResponse(Transaction& transaction, const Data& flit);
         bool       HandleDataPullResponse(Transaction& transaction, NodeId stashee,

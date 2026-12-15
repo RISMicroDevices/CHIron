@@ -57,7 +57,24 @@ namespace CHI::Lunatic {
         }
     }
 
+    bool Tracker::AttachDataPull(TransactionHandle handle, std::unique_ptr<Transaction> transaction)
+    {
+        const auto parent = transactions.find(handle);
+        if (parent == transactions.end() || !transaction || transaction->handle != handle ||
+            transaction->request.Line() != parent->second->request.Line() || dataPullTransactions.contains(handle))
+            return false;
+        dataPullTransactions.emplace(handle, std::move(transaction));
+        return true;
+    }
+
     Transaction* Tracker::Find(TransactionHandle handle) const noexcept
+    {
+        if (const auto dataPull = dataPullTransactions.find(handle); dataPull != dataPullTransactions.end())
+            return dataPull->second.get();
+        return FindParent(handle);
+    }
+
+    Transaction* Tracker::FindParent(TransactionHandle handle) const noexcept
     {
         auto it = transactions.find(handle);
         return it == transactions.end() ? nullptr : it->second.get();
@@ -98,8 +115,7 @@ namespace CHI::Lunatic {
             return false;
 
         for (const auto& [boundKey, boundHandle] : dbidMap) {
-            (void)boundKey;
-            if (boundHandle == handle)
+            if (boundHandle == handle && boundKey.source == transaction->request.source)
                 return false;
         }
 
@@ -142,6 +158,11 @@ namespace CHI::Lunatic {
         }
     }
 
+    bool Tracker::UnbindDBID(NodeId source, DataBufferId dbid)
+    {
+        return dbidMap.erase({ source, dbid }) != 0;
+    }
+
     bool Tracker::BindSnoop(TransactionHandle handle, NodeId target, TransactionId txnId)
     {
         if (!Find(handle))
@@ -181,6 +202,7 @@ namespace CHI::Lunatic {
         EraseHandle(dbidMap, handle);
         EraseHandle(snoopMap, handle);
         EraseHandle(memoryMap, handle);
+        dataPullTransactions.erase(handle);
         transactions.erase(it);
         return true;
     }
@@ -201,28 +223,40 @@ namespace CHI::Lunatic {
         if (transactions.size() > limit)
             return false;
 
-        for (const auto& [handle, transaction] : transactions) {
-            if (handle == INVALID_TRANSACTION || !transaction || transaction->handle != handle)
+        for (const auto& [handle, parent] : transactions) {
+            if (handle == INVALID_TRANSACTION || !parent || parent->handle != handle)
                 return false;
 
-            const RequestKey key{ transaction->request.source, transaction->request.txnId };
+            const RequestKey key{ parent->request.source, parent->request.txnId };
             auto requestIt = requestMap.find(key);
-            if (!transaction->requestIdReleased && (requestIt == requestMap.end() || requestIt->second != handle))
+            if (!parent->requestIdReleased && (requestIt == requestMap.end() || requestIt->second != handle))
                 return false;
-            if (transaction->requestIdReleased && requestIt != requestMap.end() && requestIt->second == handle)
+            if (parent->requestIdReleased && requestIt != requestMap.end() && requestIt->second == handle)
                 return false;
 
-            if (transaction->dbid != 0) {
-                auto dbidIt = dbidMap.find({ transaction->request.source, transaction->dbid });
+            const Transaction* active = Find(handle);
+            if (!active)
+                return false;
+            if (active->dbid != 0) {
+                auto dbidIt = dbidMap.find({ active->request.source, active->dbid });
                 if (dbidIt == dbidMap.end() || dbidIt->second != handle)
                     return false;
             }
         }
 
+        for (const auto& [handle, dataPull] : dataPullTransactions) {
+            const Transaction* parent = FindParent(handle);
+            if (!parent || !dataPull || dataPull->handle != handle ||
+                dataPull->request.Line() != parent->request.Line())
+                return false;
+        }
+
         for (const auto& [key, handle] : requestMap) {
-            const Transaction* transaction = Find(handle);
-            if (!transaction || transaction->request.source != key.source ||
-                transaction->request.txnId != key.txnId || FindRequest(key.source, key.txnId) != transaction)
+            const Transaction* parent = FindParent(handle);
+            auto requestIt = requestMap.find(key);
+            if (!parent || parent->request.source != key.source ||
+                parent->request.txnId != key.txnId || requestIt == requestMap.end() ||
+                requestIt->second != handle || FindRequest(key.source, key.txnId) != Find(handle))
                 return false;
         }
 
@@ -254,6 +288,7 @@ namespace CHI::Lunatic {
         dbidMap.clear();
         snoopMap.clear();
         memoryMap.clear();
+        dataPullTransactions.clear();
         transactions.clear();
         nextHandle = 0;
     }

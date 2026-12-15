@@ -19,6 +19,8 @@ namespace CHI::Lunatic {
         TransactionHandle nextHandle = 0;
         std::map<TransactionHandle, std::unique_ptr<Transaction>>
                           transactions;
+        std::map<TransactionHandle, std::unique_ptr<Transaction>>
+                          dataPullTransactions;
         std::map<RequestKey, TransactionHandle>
                           requestMap;
         std::map<RequestKey, TransactionHandle>
@@ -32,7 +34,9 @@ namespace CHI::Lunatic {
         explicit Tracker(size_t limit) : limit(limit) {}
 
         Transaction* Allocate(const Request& request, Time actionAge);
+        bool       AttachDataPull(TransactionHandle handle, std::unique_ptr<Transaction> transaction);
         Transaction* Find(TransactionHandle handle) const noexcept;
+        Transaction* FindParent(TransactionHandle handle) const noexcept;
         Transaction* FindRequest(NodeId source, TransactionId txnId) const noexcept;
         Transaction* FindDBID(NodeId source, DataBufferId dbid) const noexcept;
         Transaction* FindSnoop(NodeId source, TransactionId txnId) const noexcept;
@@ -40,6 +44,7 @@ namespace CHI::Lunatic {
 
         bool BindDBID(TransactionHandle handle, DataBufferId dbid);
         bool RebindDBID(TransactionHandle handle, DataBufferId dbid);
+        bool UnbindDBID(NodeId source, DataBufferId dbid);
         bool BindSnoop(TransactionHandle handle, NodeId target, TransactionId txnId);
         bool BindMemory(TransactionHandle handle, NodeId subordinate, TransactionId txnId);
         bool UnbindMemory(NodeId subordinate, TransactionId txnId);

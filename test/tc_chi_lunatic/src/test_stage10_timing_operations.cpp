@@ -1060,19 +1060,18 @@ LUNATIC_TEST(Stage10MatrixC17StashDataAndDataPullFallback)
             TIMING_CHECK(row, transaction.pendingSnoops.empty());
             TIMING_CHECK(row, impl.errors.empty());
             const TransactionHandle parentHandle = transaction.handle;
-            const FlowState& parentFlow = impl.flows.at(parentHandle);
-            TIMING_CHECK(row, parentFlow.dataPullChildren.size() == 1);
-            const TransactionHandle impliedHandle = parentFlow.dataPullChildren.front();
-            const Transaction* implied = impl.tracker.Find(impliedHandle);
-            TIMING_CHECK(row, implied != nullptr);
-            TIMING_CHECK(row, implied->request.source == 5 && implied->request.txnId == 0);
-            TIMING_CHECK(row, implied->request.opcode == CHI::Eb::Opcodes::REQ::ReadUnique);
-            TIMING_CHECK(row, impl.flows.at(impliedHandle).dataPullParent == parentHandle);
+            TIMING_CHECK(row, impl.flows.at(parentHandle).dataPullPending);
+            TIMING_CHECK(row, impl.tracker.FindParent(parentHandle) == &transaction);
             impl.ActionCoherent(transaction);
             PopOnlyResponse(row, impl, 19, CHI::Eb::Opcodes::RSP::Comp);
             TIMING_CHECK(row, transaction.Complete(COMPLETE_RESPONSE));
             TIMING_CHECK(row, !impl.flows.at(transaction.handle).responseOwned);
-            RetireChecked(row, impl, parentHandle);
+            const Transaction* implied = impl.tracker.Find(parentHandle);
+            TIMING_CHECK(row, implied != nullptr && implied != &transaction);
+            TIMING_CHECK(row, implied->request.source == 5 && implied->request.txnId == 0);
+            TIMING_CHECK(row, implied->request.opcode == CHI::Eb::Opcodes::REQ::ReadUnique);
+            TIMING_CHECK(row, impl.flows.at(parentHandle).dataPullRunning);
+            TIMING_CHECK(row, impl.HasInflight());
 
             const size_t bytes = BytesPerBeat(options);
             DataBufferId impliedDBID = 0;

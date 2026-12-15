@@ -484,6 +484,11 @@ namespace CHI::Lunatic {
             transaction->Mark(COMPLETE_COMPACK);
             ordering.ReleaseDMT(transaction->handle);
             ReleaseResponseIfComplete(*transaction);
+            if (flow.dataPullPending && responseComplete)
+            {
+                StartDataPullTransaction(*transaction);
+                return;
+            }
             if (orderedWrite)
             {
                 ordering.Release(transaction->handle);
@@ -1178,14 +1183,15 @@ namespace CHI::Lunatic {
             Error(handle, "victim hazard entry missing at retirement");
         ++pmu.retiredTransactions;
 
+        const Transaction* parent = tracker.FindParent(handle);
         Event event;
         event.kind = EventKind::Retired;
         event.time = time;
         event.home = nodeId;
-        event.source = transaction->request.source;
+        event.source = parent ? parent->request.source : transaction->request.source;
         event.target = nodeId;
-        event.txnId = transaction->request.txnId;
-        event.opcode = transaction->request.opcode;
+        event.txnId = parent ? parent->request.txnId : transaction->request.txnId;
+        event.opcode = parent ? parent->request.opcode : transaction->request.opcode;
         event.transaction = handle;
         event.line = transaction->request.Line();
         events->Publish(std::move(event), false);
@@ -1528,9 +1534,7 @@ namespace CHI::Lunatic {
         if (tracker.Empty() && snoopIdAllocator.Size() != 0)
             return false;
 
-        size_t internalTransactions = 0;
         std::vector<size_t> expectedOriginals(banks.size(), 0);
-        std::vector<size_t> expectedInternal(banks.size(), 0);
         std::vector<size_t> expectedBuffers(banks.size(), 0);
         std::vector<size_t> expectedWaves(banks.size(), 0);
         std::vector<size_t> expectedOutgoing(banks.size(), 0);
@@ -1542,16 +1546,11 @@ namespace CHI::Lunatic {
         for (TransactionHandle handle : tracker.Handles())
         {
             const Transaction* transaction = tracker.Find(handle);
-            if (!transaction)
+            const Transaction* parent = tracker.FindParent(handle);
+            if (!transaction || !parent)
                 return false;
             ++expectedOriginals[BankIndex(transaction->request.Line())];
             const FlowState& flow = flows.at(handle);
-            const bool internal = flow.dataPullParent != INVALID_TRANSACTION;
-            if (internal)
-            {
-                ++internalTransactions;
-                ++expectedInternal[BankIndex(transaction->request.Line())];
-            }
             if (flow.requestBufferOwned)
                 ++expectedBuffers[BankIndex(transaction->request.Line())];
             if (flow.snoopWaveOwned)
@@ -1567,18 +1566,18 @@ namespace CHI::Lunatic {
                 ++expectedBackend[BankIndex(transaction->request.Line())];
             if (flow.baselineOperationOwned)
                 ++expectedRefills[BankIndex(flow.baselineLine)];
-            if (options.structure.classes.enabled && !internal)
+            if (options.structure.classes.enabled)
             {
                 if (!flow.classOwned || flow.assignedClass >= expectedClasses[0].size() ||
-                    (flow.assignedClass != ClassForQos(transaction->request.qos) &&
-                     flow.assignedClass != transaction->request.pCrdType))
+                    (flow.assignedClass != ClassForQos(parent->request.qos) &&
+                     flow.assignedClass != parent->request.pCrdType))
                     return false;
                 ++expectedClasses[BankIndex(transaction->request.Line())][flow.assignedClass];
             }
             else if (flow.classOwned)
                 return false;
         }
-        const size_t capacity = options.structure.classes.enabled || internalTransactions ?
+        const size_t capacity = options.structure.classes.enabled ?
             tracker.Limit() : OrdinaryTransactionLimit();
         if (occupancy > capacity)
             return false;
@@ -1662,8 +1661,7 @@ namespace CHI::Lunatic {
                 bank.activeClasses != expectedClasses[owner] ||
                 bank.retryReservations != expectedRetryReservations[owner])
                 return false;
-            const size_t ordinaryOriginals = expectedOriginals[owner] - expectedInternal[owner];
-            if (bankMap.Count() > 1 && ordinaryOriginals > tracker.Limit() / bankMap.Count())
+            if (bankMap.Count() > 1 && expectedOriginals[owner] > tracker.Limit() / bankMap.Count())
                 return false;
             if (options.structure.classes.enabled)
                 for (size_t classId = 0; classId < bank.activeClasses.size(); ++classId)
