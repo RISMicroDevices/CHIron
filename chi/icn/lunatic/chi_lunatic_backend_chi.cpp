@@ -88,7 +88,6 @@ namespace CHI::Lunatic {
         flow.atomic.backendResultReceived = false;
         flow.atomic.backendResultDBID = 0;
         flow.atomic.backendResultRespErr = 0;
-        flow.atomic.backendDirtyCommitted = false;
         transaction.receivedBeats = 0;
         transaction.responseRespErr = CHI::Eb::RespErrs::OK;
         flow.backendBeatRespErr.clear();

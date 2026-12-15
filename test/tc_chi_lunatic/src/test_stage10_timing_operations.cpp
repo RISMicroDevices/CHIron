@@ -1743,6 +1743,189 @@ LUNATIC_TEST(Stage10MatrixC23RemoteAtomicRetryAndEarlyResult)
 
 namespace {
 
+    void RunProtocolAtomicJoin(ProfileKind profile, uint8_t operandError, uint8_t resultError,
+                               bool retryAtomic = true)
+    {
+        const Row row{ profile, "AJ1" };
+        Options options = AtomicOptions(profile, false);
+        options.structure.memoryResourceLimit = 1;
+        options.structure.responseResourceLimit = 1;
+        CoreDriver driver(options);
+        Core::Impl& impl = driver.impl;
+        const uint64_t address = 0x100020;
+        LineData initial{};
+        LineData operands{};
+        SetInteger(initial, address % LINE_SIZE, 8, 5);
+        SetInteger(operands, address % LINE_SIZE, 8, 7);
+        Transaction& transaction = PrepareAtomic(row, driver, CHI::Eb::Opcodes::REQ::AtomicSwap,
+            3, address, initial, false);
+        FlowState& flow = impl.flows.at(transaction.handle);
+        transaction.data = initial;
+        transaction.Mark(COMPLETE_MEMORY);
+        flow.dataDirty = true;
+        flow.snoopDataValid = true;
+
+        auto popRequest = [&](uint16_t opcode) -> Request {
+            for (size_t cycle = 0; cycle < 128; ++cycle)
+            {
+                if (!impl.txreq.empty())
+                {
+                    if (impl.time < impl.txreq.front().readyTime)
+                        impl.time = impl.txreq.front().readyTime;
+                    auto request = impl.Pop(impl.txreq, EventKind::EmittedTXREQ);
+                    TIMING_CHECK(row, request && request->opcode == opcode);
+                    return *request;
+                }
+                ++impl.time;
+                impl.Tick();
+            }
+            throw std::runtime_error("atomic audit request timed out");
+        };
+        auto popData = [&](uint16_t opcode, bool downstream) -> Data {
+            for (size_t cycle = 0; cycle < 128; ++cycle)
+            {
+                if (!impl.txdat.empty())
+                {
+                    if (impl.time < impl.txdat.front().readyTime)
+                        impl.time = impl.txdat.front().readyTime;
+                    auto data = impl.Pop(impl.txdat, EventKind::EmittedTXDAT, downstream);
+                    TIMING_CHECK(row, data && data->opcode == opcode);
+                    return *data;
+                }
+                ++impl.time;
+                impl.Tick();
+            }
+            throw std::runtime_error("atomic audit data timed out");
+        };
+        auto retry = [&] {
+            ++impl.time;
+            TIMING_CHECK(row, impl.HandleBackendRetry(transaction,
+                BackendResponse(transaction, CHI::Eb::Opcodes::RSP::RetryAck)));
+            TIMING_CHECK(row, flow.backendOperationOwned);
+            Response grant;
+            grant.source = 6;
+            grant.target = 2;
+            grant.opcode = CHI::Eb::Opcodes::RSP::PCrdGrant;
+            impl.ProcessRSP(grant);
+            impl.AdvanceBackendRetries();
+            TIMING_CHECK(row, impl.backendRetries.empty());
+            TIMING_CHECK(row, flow.backendOperationOwned);
+        };
+
+        const size_t operandBeat = std::countr_zero(flow.expectedBeatMask);
+        Data operand = AtomicOperand(transaction, options, operands, operandBeat);
+        operand.respErr = operandError;
+        impl.time = 15;
+        TIMING_CHECK(row, impl.HandleAtomicDAT(transaction, operand));
+        TIMING_CHECK(row, transaction.Complete(COMPLETE_WRITE_DATA));
+        impl.ActionAtomic(transaction);
+        TIMING_CHECK(row, flow.spillPending && flow.backendOperationOwned);
+
+        const Request firstSpill = popRequest(CHI::Eb::Opcodes::REQ::WriteNoSnpFull);
+        retry();
+        const Request resentSpill = popRequest(CHI::Eb::Opcodes::REQ::WriteNoSnpFull);
+        TIMING_CHECK(row, resentSpill.address == firstSpill.address && !resentSpill.allowRetry);
+        ++impl.time;
+        TIMING_CHECK(row, impl.HandleBackendRSP(transaction,
+            BackendResponse(transaction, CHI::Eb::Opcodes::RSP::DBIDResp)));
+        for (size_t beat = 0; beat < BeatsPerLine(options); ++beat)
+            popData(CHI::Eb::Opcodes::DAT::NonCopyBackWrData, true);
+        ++impl.time;
+        TIMING_CHECK(row, impl.HandleBackendRSP(transaction,
+            BackendResponse(transaction, CHI::Eb::Opcodes::RSP::Comp)));
+        impl.ActionAtomic(transaction);
+        TIMING_CHECK(row, impl.memory.Read(transaction.request.Line()) == initial);
+
+        const Request firstAtomic = popRequest(CHI::Eb::Opcodes::REQ::AtomicSwap);
+        TIMING_CHECK(row, firstAtomic.opcode == CHI::Eb::Opcodes::REQ::AtomicSwap);
+        TIMING_CHECK(row, flow.atomic.backendDirtyCommitted);
+        std::cout << "atomic-retry-begin time=" << impl.time
+                  << " dirtyCommitted=" << flow.atomic.backendDirtyCommitted
+                  << " retryAtomic=" << retryAtomic << '\n';
+        if (retryAtomic)
+        {
+            retry();
+            popRequest(CHI::Eb::Opcodes::REQ::AtomicSwap);
+        }
+        Data earlyResult = AtomicBackendResult(transaction, options, initial);
+        earlyResult.respErr = resultError;
+        ++impl.time;
+        TIMING_CHECK(row, impl.HandleBackendDAT(transaction, earlyResult));
+        TIMING_CHECK(row, flow.atomic.backendResultReceived && flow.backendOperationOwned);
+        ++impl.time;
+        TIMING_CHECK(row, impl.HandleBackendRSP(transaction,
+            BackendResponse(transaction, CHI::Eb::Opcodes::RSP::DBIDResp)));
+        popData(CHI::Eb::Opcodes::DAT::NonCopyBackWrData, true);
+        TIMING_CHECK(row, !flow.backendOperationOwned && flow.backendDataEmitted);
+        std::cout << "atomic-before-commit time=" << impl.time
+                  << " phase=" << unsigned(transaction.phase)
+                  << " backendPhase=" << unsigned(flow.backendPhase)
+                  << " spill=" << flow.spillPending << " dirtyCommitted=" << flow.atomic.backendDirtyCommitted
+                  << " result=" << flow.atomic.backendResultReceived
+                  << " dataEmitted=" << flow.backendDataEmitted
+                  << " directoryCommitted=" << flow.directoryCommitted << '\n';
+        impl.ActionAtomic(transaction);
+        std::cout << "atomic-after-commit time=" << impl.time
+                  << " phase=" << unsigned(transaction.phase)
+                  << " backendPhase=" << unsigned(flow.backendPhase)
+                  << " spill=" << flow.spillPending
+                  << " nextRequest=" << (impl.txreq.empty() ? 0 : impl.txreq.front().flit.opcode)
+                  << " nextReady=" << (impl.txreq.empty() ? 0 : impl.txreq.front().readyTime)
+                  << " directoryCommitted=" << flow.directoryCommitted << '\n';
+        TIMING_CHECK(row, flow.directoryCommitted);
+
+        Transaction& contender = driver.Add(Timing::MakeRequest(CHI::Eb::Opcodes::REQ::ReadUnique,
+            5, 2, address));
+        TIMING_CHECK(row, impl.Bank(transaction.request.Line()).hazards.Next(transaction.request.Line()) ==
+                          transaction.handle);
+        for (size_t cycle = 0; cycle < 128 && impl.txdat.empty(); ++cycle)
+        {
+            ++impl.time;
+            impl.Tick();
+        }
+        TIMING_CHECK(row, !impl.txdat.empty() && flow.atomic.returnSent && flow.responseOwned);
+        for (size_t cycle = 0; cycle < 4; ++cycle)
+        {
+            ++impl.time;
+            impl.Tick();
+            TIMING_CHECK(row, impl.Bank(transaction.request.Line()).hazards.Next(transaction.request.Line()) ==
+                              transaction.handle);
+            TIMING_CHECK(row, impl.txreq.empty());
+        }
+        const Data result = popData(CHI::Eb::Opcodes::DAT::CompData, false);
+        CheckAtomicResult(row, transaction, options, result, initial, impl.time);
+        TIMING_CHECK(row, result.respErr == MergeResponseErrors(operandError, resultError));
+        TIMING_CHECK(row, !flow.responseOwned);
+        impl.ReturnAtomic(transaction);
+        TIMING_CHECK(row, impl.txdat.empty());
+        RetireChecked(row, impl, transaction.handle);
+        TIMING_CHECK(row, impl.Bank(contender.request.Line()).hazards.Next(contender.request.Line()) ==
+                          contender.handle);
+        RetireChecked(row, impl, contender.handle);
+        TIMING_CHECK(row, !impl.HasInflight());
+        TIMING_CHECK(row, impl.errors.empty());
+    }
+
+}
+
+LUNATIC_TEST(ProtocolAuditAtomicDirtyRetryJoin)
+{
+    for (const ProfileKind profile : Profiles)
+    {
+        RunProtocolAtomicJoin(profile, CHI::Eb::RespErrs::OK, CHI::Eb::RespErrs::OK);
+        RunProtocolAtomicJoin(profile, CHI::Eb::RespErrs::DERR, CHI::Eb::RespErrs::OK);
+        RunProtocolAtomicJoin(profile, CHI::Eb::RespErrs::OK, CHI::Eb::RespErrs::NDERR);
+    }
+}
+
+LUNATIC_TEST(ProtocolAuditAtomicDirtyNoRetryControl)
+{
+    for (const ProfileKind profile : Profiles)
+        RunProtocolAtomicJoin(profile, CHI::Eb::RespErrs::OK, CHI::Eb::RespErrs::OK, false);
+}
+
+namespace {
+
     void CompleteAXIRead(const Row& row, Core::Impl& impl, Transaction& transaction,
                          const AXIAddress& address, const LineData& data, bool failed)
     {
