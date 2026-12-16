@@ -318,6 +318,11 @@ namespace CHI::Lunatic {
         std::array<WeightedRoundState, 4> responseClassRounds{};
 
         std::deque<Request>           rxreq;
+        // E.b 2.11 bounds outstanding requests per requester. No tracker or
+        // retry-source entry is owned by a first attempt waiting here.
+        static constexpr size_t       MaxSourceWait = 1024;
+        std::deque<Request>           sourceWait;
+        std::map<NodeId, size_t>      sourceWaitCounts;
         std::deque<Response>          rxrsp;
         std::deque<Data>              rxdat;
         std::deque<Time>              rxreqTimes;
@@ -334,15 +339,7 @@ namespace CHI::Lunatic {
         template<typename T>
         bool Push(std::deque<T>& queue, const T& flit, EventKind kind)
         {
-            bool full = queue.size() >= options.inputQueueLimit;
-            if constexpr (std::is_same_v<T, Request>)
-            {
-                // One escape slot for a granted credit behind a source-blocked REQ.
-                if (queue.size() == options.inputQueueLimit && queue.front().allowRetry &&
-                    !RetrySourceAvailable(queue.front().source) && IsCreditRelease(flit))
-                    full = false;
-            }
-            if (full)
+            if (queue.size() >= options.inputQueueLimit)
             {
                 pmu.RecordStall(WaitReason::InputQueue);
                 return false;
@@ -584,7 +581,7 @@ namespace CHI::Lunatic {
         void ProcessDAT(const Data& flit);
         std::optional<size_t> CreditedClass(const Request& request);
         bool IsCreditRelease(const Request& request);
-        void PromoteCreditRelease();
+        void DeferFirstAttempt();
         void AdmitRequests();
         void AdmitRequest(const Request& request, size_t classId = std::numeric_limits<size_t>::max());
         bool IsRefillTransaction(const Transaction& transaction) const;
