@@ -334,7 +334,15 @@ namespace CHI::Lunatic {
         template<typename T>
         bool Push(std::deque<T>& queue, const T& flit, EventKind kind)
         {
-            if (queue.size() >= options.inputQueueLimit)
+            bool full = queue.size() >= options.inputQueueLimit;
+            if constexpr (std::is_same_v<T, Request>)
+            {
+                // One escape slot for a granted credit behind a source-blocked REQ.
+                if (queue.size() == options.inputQueueLimit && queue.front().allowRetry &&
+                    !RetrySourceAvailable(queue.front().source) && IsCreditRelease(flit))
+                    full = false;
+            }
+            if (full)
             {
                 pmu.RecordStall(WaitReason::InputQueue);
                 return false;
@@ -574,6 +582,9 @@ namespace CHI::Lunatic {
         void ProcessResponses();
         void ProcessRSP(const Response& flit);
         void ProcessDAT(const Data& flit);
+        std::optional<size_t> CreditedClass(const Request& request);
+        bool IsCreditRelease(const Request& request);
+        void PromoteCreditRelease();
         void AdmitRequests();
         void AdmitRequest(const Request& request, size_t classId = std::numeric_limits<size_t>::max());
         bool IsRefillTransaction(const Transaction& transaction) const;

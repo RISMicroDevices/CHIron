@@ -201,6 +201,8 @@ namespace CHI::Lunatic {
     };
 
     struct Options {
+        // Ordinary depth per channel. RXREQ has one additional credit-release slot
+        // when a new source is blocked by structure.retrySourceLimit.
         size_t      inputQueueLimit = 16;
         size_t      outputQueueLimit = 16;
         size_t      transactionLimit = 16;

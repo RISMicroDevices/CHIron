@@ -644,6 +644,44 @@ namespace CHI::Lunatic {
         Error(INVALID_TRANSACTION, "unsupported or unmatched data response");
     }
 
+    std::optional<size_t> Core::Impl::CreditedClass(const Request& request)
+    {
+        const auto credit = availableCredits.find({ request.source, request.pCrdType });
+        if (credit == availableCredits.end() || !credit->second)
+            return std::nullopt;
+        const auto original = SelectRetryIf([&](const auto& iter) {
+            return RetryRequestCompatible(iter->second.request, request, nodeId);
+        });
+        if (original == retries.end())
+            return std::nullopt;
+        return original->second.classId;
+    }
+
+    bool Core::Impl::IsCreditRelease(const Request& request)
+    {
+        if (request.allowRetry)
+            return false;
+        if (request.opcode != CHI::Eb::Opcodes::REQ::PCrdReturn)
+            return CreditedClass(request).has_value();
+        const auto credit = availableCredits.find({ request.source, request.pCrdType });
+        return IsPCrdReturnValid(request) && credit != availableCredits.end() && credit->second != 0;
+    }
+
+    void Core::Impl::PromoteCreditRelease()
+    {
+        // E.b 2.11: the request waiting for a retry-source slot must not block
+        // the credited resend or return which frees that slot. Preserve FIFO
+        // among the other requests and run normal admission on the next tick.
+        for (size_t index = 1; index < rxreq.size(); ++index)
+        {
+            if (rxreqTimes[index] > time || !IsCreditRelease(rxreq[index]))
+                continue;
+            std::rotate(rxreq.begin(), rxreq.begin() + index, rxreq.begin() + index + 1);
+            std::rotate(rxreqTimes.begin(), rxreqTimes.begin() + index, rxreqTimes.begin() + index + 1);
+            return;
+        }
+    }
+
     void Core::Impl::AdmitRequests()
     {
         if (rxreq.empty() || rxreqTimes.front() > time)
@@ -689,20 +727,10 @@ namespace CHI::Lunatic {
 
         if (!rxreq.front().allowRetry || rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PrefetchTgt)
         {
-            size_t classId = options.structure.classes.enabled ? ClassForQos(rxreq.front().qos) : 0;
-            bool resend = false;
-            const auto credit = availableCredits.find({ rxreq.front().source, rxreq.front().pCrdType });
-            if (credit != availableCredits.end() && credit->second != 0)
-            {
-                const auto original = SelectRetryIf([&](const auto& iter) {
-                    return RetryRequestCompatible(iter->second.request, rxreq.front(), nodeId);
-                });
-                if (original != retries.end())
-                {
-                    classId = original->second.classId;
-                    resend = true;
-                }
-            }
+            const auto credited = CreditedClass(rxreq.front());
+            const bool resend = credited.has_value();
+            const size_t classId = credited.value_or(options.structure.classes.enabled ?
+                ClassForQos(rxreq.front().qos) : 0);
             if (!ClassAdmissionAvailable(rxreq.front(), classId, resend) || !ordering.CanAdmit(rxreq.front()))
             {
                 pmu.RecordStall(WaitReason::InputQueue);
@@ -734,7 +762,13 @@ namespace CHI::Lunatic {
                 return;
             }
 
-            if (!RetryAdmissionAvailable(request, classId) || !RetrySourceAvailable(request.source))
+            if (!RetrySourceAvailable(request.source))
+            {
+                PromoteCreditRelease();
+                pmu.RecordStall(WaitReason::Tracker);
+                return;
+            }
+            if (!RetryAdmissionAvailable(request, classId))
             {
                 pmu.RecordStall(WaitReason::Tracker);
                 return;
