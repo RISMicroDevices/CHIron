@@ -90,6 +90,11 @@ namespace CHI::Lunatic {
         SeparatePersistFirst
     };
 
+    enum class RetryModeKind : uint8_t {
+        Buffered,
+        Immediate
+    };
+
     enum class RetrySelectionKind : uint8_t {
         Oldest,
         Newest
@@ -126,6 +131,7 @@ namespace CHI::Lunatic {
         size_t       outgoingSnoopQueueLimit = 0;
         size_t       reservedTransactionEntries = 0;
         size_t       retrySourceLimit = 0;
+        size_t       deferredRequestLimit = 1024;
         size_t       tagPortOccupancy = 1;
         size_t       dataPortOccupancy = 1;
         ClassOptions classes{};
@@ -141,6 +147,7 @@ namespace CHI::Lunatic {
         ImmediateResponseKind  immediateResponse = ImmediateResponseKind::Rotate;
         StashResponseKind      stashResponse = StashResponseKind::Rotate;
         PersistResponseKind    persistResponse = PersistResponseKind::Downstream;
+        RetryModeKind          retryMode = RetryModeKind::Buffered;
         RetrySelectionKind     upstreamRetrySelection = RetrySelectionKind::Newest;
         RetrySelectionKind     downstreamRetrySelection = RetrySelectionKind::Newest;
         ProviderSelectionKind  providerSelection = ProviderSelectionKind::LowestNodeId;

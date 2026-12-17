@@ -161,6 +161,7 @@ LUNATIC_TEST(Stage10RetryClassesQosBoundariesAndContendedReset)
 LUNATIC_TEST(Stage10RetryClassesMaximumExhaustionAndRestore)
 {
     Options options = RetryClassOptions();
+    options.strategy.retryMode = RetryModeKind::Buffered;
     options.structure.classes.maximum[3] = 1;
     options.structure.classes.maximum[2] = 2;
     ClassHarness harness(options);

@@ -84,6 +84,7 @@ namespace CHI::Lunatic {
         ValidateEnum(options.strategy.immediateResponse, ImmediateResponseKind::Combined);
         ValidateEnum(options.strategy.stashResponse, StashResponseKind::Combined);
         ValidateEnum(options.strategy.persistResponse, PersistResponseKind::SeparatePersistFirst);
+        ValidateEnum(options.strategy.retryMode, RetryModeKind::Immediate);
         ValidateEnum(options.strategy.upstreamRetrySelection, RetrySelectionKind::Newest);
         ValidateEnum(options.strategy.downstreamRetrySelection, RetrySelectionKind::Newest);
         ValidateEnum(options.strategy.providerSelection, ProviderSelectionKind::RoundRobin);
@@ -98,6 +99,11 @@ namespace CHI::Lunatic {
 
         if (options.structure.reservedTransactionEntries >= options.transactionLimit)
             throw std::invalid_argument("Lunatic reserved transaction entries must leave unreserved capacity");
+
+        if (options.structure.deferredRequestLimit > 1024 ||
+            (options.retryEnabled && options.structure.retrySourceLimit &&
+             options.structure.deferredRequestLimit != 1024))
+            throw std::invalid_argument("Lunatic limited retry sources require 1024 deferred entries per requester");
 
         const bool classRequestArbitration =
             options.strategy.requestArbitration == RequestArbitrationKind::OldestClassWeighted;
@@ -194,6 +200,7 @@ namespace CHI::Lunatic {
         options.strategy.snoopFilterReplacement = ReplacementKind::PseudoRandom;
         options.strategy.requestArbitration = RequestArbitrationKind::OldestClassWeighted;
         options.strategy.outputArbitration = OutputArbitrationKind::OldestClassWeighted;
+        options.strategy.retryMode = RetryModeKind::Immediate;
         options.strategy.atomicExecution = AtomicExecutionKind::Local;
         options.strategy.immediateResponse = ImmediateResponseKind::EarlyDBID;
 

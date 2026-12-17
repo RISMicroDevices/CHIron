@@ -203,6 +203,24 @@ namespace CHI::Lunatic {
                 options.structure.classes.maximum[retry.classId];
     }
 
+    bool Core::Impl::RetryPriorityPending() const
+    {
+        for (const auto& [index, retry] : retries)
+        {
+            (void)index;
+            if (retry.creditReturned ||
+                OutstandingRetryCredits(retry.request.source, retry.request.pCrdType) >=
+                    RetryOriginals(retry.request.source, retry.request.pCrdType))
+                continue;
+            if (options.structure.classes.enabled &&
+                banks[retry.bank].activeClasses[retry.classId] + banks[retry.bank].retryReservations[retry.classId] >=
+                    options.structure.classes.maximum[retry.classId])
+                continue;
+            return true;
+        }
+        return false;
+    }
+
     bool Core::Impl::ClassAdmissionAvailable(const Request& request, size_t classId, bool resend) const
     {
         if (!OriginalAdmissionAvailable(request.Line(), resend))
@@ -674,7 +692,7 @@ namespace CHI::Lunatic {
         // A serial sender cannot expose a credited request behind a refused
         // first attempt. Free ingress without allocating a tracker or retrying.
         size_t& count = sourceWaitCounts[rxreq.front().source];
-        if (count == MaxSourceWait)
+        if (count == options.structure.deferredRequestLimit)
             return;
         ++count;
         sourceWait.push_back(std::move(rxreq.front()));
@@ -766,9 +784,12 @@ namespace CHI::Lunatic {
             head.pCrdType;
         const bool admissionAvailable = RetryReservationAvailable() &&
             ClassAdmissionAvailable(head, classId, false);
+        const bool retryPending = classId < options.structure.classes.maximum.size() &&
+            options.strategy.retryMode == RetryModeKind::Immediate &&
+            RetryTier(BankIndex(head.Line()), classId) != 0 && RetryPriorityPending();
         if (!admissionAvailable)
             pmu.RecordStall(WaitReason::Tracker);
-        if (requestRetry || !admissionAvailable)
+        if (requestRetry || !admissionAvailable || retryPending)
         {
             const Request& request = head;
             if (!options.retryEnabled || !request.allowRetry)
@@ -1577,7 +1598,7 @@ namespace CHI::Lunatic {
             return false;
         std::map<NodeId, size_t> expectedWait;
         for (const auto& request : sourceWait)
-            if (!request.allowRetry || ++expectedWait[request.source] > MaxSourceWait)
+            if (!request.allowRetry || ++expectedWait[request.source] > options.structure.deferredRequestLimit)
                 return false;
         if (expectedWait != sourceWaitCounts)
             return false;
