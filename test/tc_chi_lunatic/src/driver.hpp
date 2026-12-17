@@ -80,6 +80,7 @@ namespace LunaticTest {
             Until([&] { return static_cast<bool>(node.PeekTXRSP()); });
             auto flit = node.PopTXRSP();
             LUNATIC_CHECK(flit);
+            LUNATIC_CHECK(flit->CBusy() == 0);
             if (flit->Opcode() != opcode)
                 throw std::runtime_error("unexpected response opcode " + std::to_string(uint16_t(flit->Opcode())) +
                     " expected " + std::to_string(opcode));
@@ -91,6 +92,7 @@ namespace LunaticTest {
             Until([&] { return static_cast<bool>(node.PeekTXDAT()); });
             auto flit = node.PopTXDAT();
             LUNATIC_CHECK(flit);
+            LUNATIC_CHECK(flit->CBusy() == 0);
             LUNATIC_CHECK(flit->Opcode() == opcode);
             return *flit;
         }

@@ -203,6 +203,24 @@ namespace CHI::Lunatic {
                 options.structure.classes.maximum[retry.classId];
     }
 
+    bool Core::Impl::RetryPriorityPending() const
+    {
+        for (const auto& [index, retry] : retries)
+        {
+            (void)index;
+            if (retry.creditReturned ||
+                OutstandingRetryCredits(retry.request.source, retry.request.pCrdType) >=
+                    RetryOriginals(retry.request.source, retry.request.pCrdType))
+                continue;
+            if (options.structure.classes.enabled &&
+                banks[retry.bank].activeClasses[retry.classId] + banks[retry.bank].retryReservations[retry.classId] >=
+                    options.structure.classes.maximum[retry.classId])
+                continue;
+            return true;
+        }
+        return false;
+    }
+
     bool Core::Impl::ClassAdmissionAvailable(const Request& request, size_t classId, bool resend) const
     {
         if (!OriginalAdmissionAvailable(request.Line(), resend))
@@ -313,6 +331,8 @@ namespace CHI::Lunatic {
     void Core::Impl::Reset()
     {
         rxreq.clear();
+        sourceWait.clear();
+        sourceWaitCounts.clear();
         rxrsp.clear();
         rxdat.clear();
         rxreqTimes.clear();
@@ -644,19 +664,75 @@ namespace CHI::Lunatic {
         Error(INVALID_TRANSACTION, "unsupported or unmatched data response");
     }
 
+    std::optional<size_t> Core::Impl::CreditedClass(const Request& request)
+    {
+        const auto credit = availableCredits.find({ request.source, request.pCrdType });
+        if (credit == availableCredits.end() || !credit->second)
+            return std::nullopt;
+        const auto original = SelectRetryIf([&](const auto& iter) {
+            return RetryRequestCompatible(iter->second.request, request, nodeId);
+        });
+        if (original == retries.end())
+            return std::nullopt;
+        return original->second.classId;
+    }
+
+    bool Core::Impl::IsCreditRelease(const Request& request)
+    {
+        if (request.allowRetry)
+            return false;
+        if (request.opcode != CHI::Eb::Opcodes::REQ::PCrdReturn)
+            return CreditedClass(request).has_value();
+        const auto credit = availableCredits.find({ request.source, request.pCrdType });
+        return IsPCrdReturnValid(request) && credit != availableCredits.end() && credit->second != 0;
+    }
+
+    void Core::Impl::DeferFirstAttempt()
+    {
+        // A serial sender cannot expose a credited request behind a refused
+        // first attempt. Free ingress without allocating a tracker or retrying.
+        size_t& count = sourceWaitCounts[rxreq.front().source];
+        if (count == options.structure.deferredRequestLimit)
+            return;
+        ++count;
+        sourceWait.push_back(std::move(rxreq.front()));
+        rxreq.pop_front();
+        rxreqTimes.pop_front();
+    }
+
     void Core::Impl::AdmitRequests()
     {
-        if (rxreq.empty() || rxreqTimes.front() > time)
+        const bool ready = !rxreq.empty() && rxreqTimes.front() <= time;
+        if (!ready && sourceWait.empty())
             return;
 
-        if (rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PrefetchTgt)
+        // Preserve first-attempt order. While the oldest waiter cannot retry,
+        // service a matching credit release or drop a no-response prefetch.
+        const bool bypass = ready && !sourceWait.empty() && !RetrySourceAvailable(sourceWait.front().source) &&
+            (rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PrefetchTgt || IsCreditRelease(rxreq.front()));
+        const bool waiting = !sourceWait.empty() && !bypass;
+        const Request& head = waiting ? sourceWait.front() : rxreq.front();
+        const auto popHead = [&]() {
+            if (waiting)
+            {
+                if (--sourceWaitCounts.at(head.source) == 0)
+                    sourceWaitCounts.erase(head.source);
+                sourceWait.pop_front();
+            }
+            else
+            {
+                rxreq.pop_front();
+                rxreqTimes.pop_front();
+            }
+        };
+
+        if (head.opcode == CHI::Eb::Opcodes::REQ::PrefetchTgt)
         {
-            rxreq.pop_front();
-            rxreqTimes.pop_front();
+            popHead();
             return;
         }
 
-        const auto decision = events->Decide(RequestAdmissionEvent(time, nodeId, rxreq.front()));
+        const auto decision = events->Decide(RequestAdmissionEvent(time, nodeId, head));
         if (decision.IsBackpressured())
         {
             pmu.RecordStall(WaitReason::Decision);
@@ -664,19 +740,17 @@ namespace CHI::Lunatic {
         }
 
         bool requestRetry = decision.IsRetryRequested();
-        if (requestRetry && (!options.retryEnabled || !rxreq.front().allowRetry ||
-            rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PCrdReturn ||
-            rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PrefetchTgt))
+        if (requestRetry && (!options.retryEnabled || !head.allowRetry ||
+            head.opcode == CHI::Eb::Opcodes::REQ::PCrdReturn))
         {
             Error(INVALID_TRANSACTION, "requester retry decision is not legal for this request");
             requestRetry = false;
         }
 
-        if (rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PCrdReturn)
+        if (head.opcode == CHI::Eb::Opcodes::REQ::PCrdReturn)
         {
-            Request request = std::move(rxreq.front());
-            rxreq.pop_front();
-            rxreqTimes.pop_front();
+            Request request = head;
+            popHead();
             if (!IsPCrdReturnValid(request))
             {
                 Deny(request, "invalid PCrdReturn fields");
@@ -687,45 +761,37 @@ namespace CHI::Lunatic {
             return;
         }
 
-        if (!rxreq.front().allowRetry || rxreq.front().opcode == CHI::Eb::Opcodes::REQ::PrefetchTgt)
+        if (!head.allowRetry)
         {
-            size_t classId = options.structure.classes.enabled ? ClassForQos(rxreq.front().qos) : 0;
-            bool resend = false;
-            const auto credit = availableCredits.find({ rxreq.front().source, rxreq.front().pCrdType });
-            if (credit != availableCredits.end() && credit->second != 0)
-            {
-                const auto original = SelectRetryIf([&](const auto& iter) {
-                    return RetryRequestCompatible(iter->second.request, rxreq.front(), nodeId);
-                });
-                if (original != retries.end())
-                {
-                    classId = original->second.classId;
-                    resend = true;
-                }
-            }
-            if (!ClassAdmissionAvailable(rxreq.front(), classId, resend) || !ordering.CanAdmit(rxreq.front()))
+            const auto credited = CreditedClass(head);
+            const bool resend = credited.has_value();
+            const size_t classId = credited.value_or(options.structure.classes.enabled ?
+                ClassForQos(head.qos) : 0);
+            if (!ClassAdmissionAvailable(head, classId, resend) || !ordering.CanAdmit(head))
             {
                 pmu.RecordStall(WaitReason::InputQueue);
                 return;
             }
-            Request request = std::move(rxreq.front());
-            rxreq.pop_front();
-            rxreqTimes.pop_front();
+            Request request = head;
+            popHead();
             if (resend)
                 ConsumeRetryRequest(request, false);
             AdmitRequest(request, classId);
             return;
         }
 
-        const size_t classId = options.structure.classes.enabled ? ClassForQos(rxreq.front().qos) :
-            rxreq.front().pCrdType;
+        const size_t classId = options.structure.classes.enabled ? ClassForQos(head.qos) :
+            head.pCrdType;
         const bool admissionAvailable = RetryReservationAvailable() &&
-            ClassAdmissionAvailable(rxreq.front(), classId, false);
+            ClassAdmissionAvailable(head, classId, false);
+        const bool retryPending = classId < options.structure.classes.maximum.size() &&
+            options.strategy.retryMode == RetryModeKind::Immediate &&
+            RetryTier(BankIndex(head.Line()), classId) != 0 && RetryPriorityPending();
         if (!admissionAvailable)
             pmu.RecordStall(WaitReason::Tracker);
-        if (requestRetry || !admissionAvailable)
+        if (requestRetry || !admissionAvailable || retryPending)
         {
-            Request& request = rxreq.front();
+            const Request& request = head;
             if (!options.retryEnabled || !request.allowRetry)
                 return;
             if (txrsp.size() >= options.outputQueueLimit)
@@ -734,7 +800,14 @@ namespace CHI::Lunatic {
                 return;
             }
 
-            if (!RetryAdmissionAvailable(request, classId) || !RetrySourceAvailable(request.source))
+            if (!RetrySourceAvailable(request.source))
+            {
+                if (ready && !availableCredits.empty() && rxreq.front().allowRetry)
+                    DeferFirstAttempt();
+                pmu.RecordStall(WaitReason::Tracker);
+                return;
+            }
+            if (!RetryAdmissionAvailable(request, classId))
             {
                 pmu.RecordStall(WaitReason::Tracker);
                 return;
@@ -753,26 +826,19 @@ namespace CHI::Lunatic {
             response.qos = request.qos;
             response.traceTag = request.traceTag;
             retries.emplace(index, record);
-            rxreq.pop_front();
-            rxreqTimes.pop_front();
+            popHead();
             Queue(txrsp, response, INVALID_TRANSACTION, age, false, false, index);
             return;
         }
 
-        if (!ClassAdmissionAvailable(rxreq.front(), classId, false))
-        {
-            pmu.RecordStall(WaitReason::Tracker);
-            return;
-        }
-        if (!ordering.CanAdmit(rxreq.front()))
+        if (!ordering.CanAdmit(head))
         {
             pmu.RecordStall(WaitReason::InputQueue);
             return;
         }
 
-        Request request = std::move(rxreq.front());
-        rxreq.pop_front();
-        rxreqTimes.pop_front();
+        Request request = head;
+        popHead();
         AdmitRequest(request, classId);
     }
 
@@ -1497,7 +1563,7 @@ namespace CHI::Lunatic {
         if (!rxreq.empty() || !rxrsp.empty() || !rxdat.empty() || !txreq.empty() || !txrsp.empty() ||
             !txdat.empty() || !txsnp.empty() || !retries.empty() || !backendRetries.empty() ||
             !backendCredits.empty() || !availableCredits.empty() || !cancellationCredits.empty() ||
-            !retrySources.empty() || !tracker.Empty() || !ordering.Empty() ||
+            !retrySources.empty() || !sourceWait.empty() || !tracker.Empty() || !ordering.Empty() ||
             snoopIdAllocator.Size() != 0 || (options.backend == BackendKind::AXI && axi.HasInflight()))
             return true;
         for (const BankState& bank : banks)
@@ -1528,6 +1594,15 @@ namespace CHI::Lunatic {
 
     bool Core::Impl::ValidateInvariants() const noexcept
     {
+        if (rxreq.size() > options.inputQueueLimit || rxreq.size() != rxreqTimes.size())
+            return false;
+        std::map<NodeId, size_t> expectedWait;
+        for (const auto& request : sourceWait)
+            if (!request.allowRetry || ++expectedWait[request.source] > options.structure.deferredRequestLimit)
+                return false;
+        if (expectedWait != sourceWaitCounts)
+            return false;
+
         const size_t occupancy = tracker.Size();
         if (!tracker.Validate() || !ordering.Validate())
             return false;

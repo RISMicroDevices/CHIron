@@ -84,6 +84,8 @@ LUNATIC_TEST(Stage10ProfileConfigSelectsType3)
     LUNATIC_CHECK(options.backend == BackendKind::CHI);
     LUNATIC_CHECK(options.policy == PolicyKind::NINE);
     LUNATIC_CHECK(!options.retryEnabled);
+    LUNATIC_CHECK(options.strategy.retryMode == RetryModeKind::Buffered);
+    LUNATIC_CHECK(options.structure.deferredRequestLimit == 1024);
     LUNATIC_CHECK(options.strategy.homeReplacement == ReplacementKind::PLRU);
     LUNATIC_CHECK(options.strategy.snoopFilterReplacement == ReplacementKind::PseudoRandom);
     LUNATIC_CHECK(options.strategy.requestArbitration == RequestArbitrationKind::RefillFirst);
@@ -123,6 +125,8 @@ LUNATIC_TEST(Stage10ProfileConfigSelectsType7)
     LUNATIC_CHECK(options.dmtEnabled && options.dctEnabled);
     LUNATIC_CHECK(options.strategy.atomicExecution == AtomicExecutionKind::Local);
     LUNATIC_CHECK(options.strategy.immediateResponse == ImmediateResponseKind::EarlyDBID);
+    LUNATIC_CHECK(options.strategy.retryMode == RetryModeKind::Immediate);
+    LUNATIC_CHECK(options.structure.deferredRequestLimit == 1024);
     LUNATIC_CHECK(options.strategy.requestArbitration == RequestArbitrationKind::OldestClassWeighted);
 }
 
@@ -138,6 +142,7 @@ LUNATIC_TEST(Stage10ProfileConfigOverridesEveryOptionGroup)
     loader.values["lunatic.structure.snoopqueue"] = "14";
     loader.values["lunatic.structure.transaction.reserved"] = "2";
     loader.values["lunatic.structure.retry.sources"] = "7";
+    loader.values["lunatic.structure.retry.deferred"] = "1024";
     loader.values["lunatic.structure.port.tag"] = "2";
     loader.values["lunatic.structure.port.data"] = "3";
     loader.values["lunatic.class.qos.minimum.1"] = "13";
@@ -166,6 +171,7 @@ LUNATIC_TEST(Stage10ProfileConfigOverridesEveryOptionGroup)
     loader.values["lunatic.strategy.snoop.dataport"] = "1";
     loader.values["lunatic.strategy.stash.response"] = "combined";
     loader.values["lunatic.strategy.persist.response"] = "compfirst";
+    loader.values["lunatic.strategy.retry.mode"] = "buffered";
     loader.values["lunatic.strategy.retry.upstream"] = "oldest";
     loader.values["lunatic.strategy.retry.downstream"] = "oldest";
     loader.values["lunatic.strategy.provider"] = "roundrobin";
@@ -233,6 +239,8 @@ LUNATIC_TEST(Stage10ProfileConfigOverridesEveryOptionGroup)
     LUNATIC_CHECK(options.strategy.snoopDataThroughDataPort);
     LUNATIC_CHECK(options.strategy.stashResponse == StashResponseKind::Combined);
     LUNATIC_CHECK(options.strategy.persistResponse == PersistResponseKind::SeparateCompFirst);
+    LUNATIC_CHECK(options.strategy.retryMode == RetryModeKind::Buffered);
+    LUNATIC_CHECK(options.structure.deferredRequestLimit == 1024);
     LUNATIC_CHECK(options.strategy.upstreamRetrySelection == RetrySelectionKind::Oldest);
     LUNATIC_CHECK(options.strategy.downstreamRetrySelection == RetrySelectionKind::Oldest);
     LUNATIC_CHECK(options.strategy.providerSelection == ProviderSelectionKind::RoundRobin);
@@ -282,6 +290,16 @@ LUNATIC_TEST(Stage10ProfileConfigRejectsInvalidSelections)
     AllowCompiledMetadata(missingClasses);
     missingClasses.values["lunatic.strategy.request.arbitration"] = "classweighted";
     LUNATIC_CHECK(!Load(missingClasses, configuration));
+
+    MapLoader invalidRetryMode("type7");
+    AllowCompiledMetadata(invalidRetryMode);
+    invalidRetryMode.values["lunatic.strategy.retry.mode"] = "invalid";
+    LUNATIC_CHECK(!Load(invalidRetryMode, configuration));
+
+    MapLoader insufficientDeferred("type7");
+    AllowCompiledMetadata(insufficientDeferred);
+    insufficientDeferred.values["lunatic.structure.retry.deferred"] = "1023";
+    LUNATIC_CHECK(!Load(insufficientDeferred, configuration));
 }
 
 LUNATIC_TEST(Stage10ProfileConfigChecksCompiledMetadata)

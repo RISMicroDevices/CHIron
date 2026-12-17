@@ -318,6 +318,9 @@ namespace CHI::Lunatic {
         std::array<WeightedRoundState, 4> responseClassRounds{};
 
         std::deque<Request>           rxreq;
+        // Deferred first attempts own no tracker or retry-source entry.
+        std::deque<Request>           sourceWait;
+        std::map<NodeId, size_t>      sourceWaitCounts;
         std::deque<Response>          rxrsp;
         std::deque<Data>              rxdat;
         std::deque<Time>              rxreqTimes;
@@ -574,6 +577,9 @@ namespace CHI::Lunatic {
         void ProcessResponses();
         void ProcessRSP(const Response& flit);
         void ProcessDAT(const Data& flit);
+        std::optional<size_t> CreditedClass(const Request& request);
+        bool IsCreditRelease(const Request& request);
+        void DeferFirstAttempt();
         void AdmitRequests();
         void AdmitRequest(const Request& request, size_t classId = std::numeric_limits<size_t>::max());
         bool IsRefillTransaction(const Transaction& transaction) const;
@@ -602,6 +608,7 @@ namespace CHI::Lunatic {
         size_t ClassForQos(uint8_t qos) const noexcept;
         size_t RetryTier(size_t bank, size_t classId) const noexcept;
         bool RetryCreditEligible(const RetryRecord& retry) const;
+        bool RetryPriorityPending() const;
         bool ClassAdmissionAvailable(const Request& request, size_t classId, bool resend) const;
         bool RetryAdmissionAvailable(const Request& request, size_t classId) const;
         size_t RetrySourceCount() const noexcept;

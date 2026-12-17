@@ -176,6 +176,7 @@ namespace {
         ReadSize(loader, "structure.snoopqueue", options.structure.outgoingSnoopQueueLimit, ok);
         ReadSize(loader, "structure.transaction.reserved", options.structure.reservedTransactionEntries, ok);
         ReadSize(loader, "structure.retry.sources", options.structure.retrySourceLimit, ok);
+        ReadSize(loader, "structure.retry.deferred", options.structure.deferredRequestLimit, ok);
         ReadSize(loader, "structure.port.tag", options.structure.tagPortOccupancy, ok);
         ReadSize(loader, "structure.port.data", options.structure.dataPortOccupancy, ok);
         ReadBool(loader, "class.enable", options.structure.classes.enabled, ok);
@@ -241,6 +242,10 @@ namespace {
             { "combined", PersistResponseKind::Combined },
             { "compfirst", PersistResponseKind::SeparateCompFirst },
             { "persistfirst", PersistResponseKind::SeparatePersistFirst }
+        });
+        ReadChoice(loader, "strategy.retry.mode", options.strategy.retryMode, ok, {
+            { "buffered", RetryModeKind::Buffered },
+            { "immediate", RetryModeKind::Immediate }
         });
         ReadChoice(loader, "strategy.retry.upstream", options.strategy.upstreamRetrySelection, ok, {
             { "oldest", RetrySelectionKind::Oldest },
