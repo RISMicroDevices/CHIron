@@ -80,6 +80,11 @@ namespace {
         void Quiesce(bool checkErrors = true)
         {
             Until([&] { return bridge.Drain() && memory.Drain(); });
+            for (const auto& error : memory.Errors())
+                std::cout << "axi_model_error=" << error << '\n';
+            if (checkErrors)
+                for (const auto& error : bridge.GetNode().GetErrors())
+                    std::cout << "lunatic_error=" << error.reason << '\n';
             LUNATIC_CHECK(memory.Errors().empty());
             if (checkErrors)
                 LUNATIC_CHECK(bridge.GetNode().GetErrors().empty());
@@ -115,6 +120,7 @@ namespace {
             const auto first = bridge.PeekUpstreamRSP();
             const auto response = bridge.PopUpstreamRSP();
             LUNATIC_CHECK(response && first);
+            LUNATIC_CHECK(response->CBusy() == 0);
             LUNATIC_CHECK(response->Opcode() == first->Opcode());
             LUNATIC_CHECK(response->TxnID() == first->TxnID());
             LUNATIC_CHECK(response->Opcode() == opcode);
@@ -127,6 +133,7 @@ namespace {
             const auto first = bridge.PeekUpstreamDAT();
             const auto data = bridge.PopUpstreamDAT();
             LUNATIC_CHECK(data && first);
+            LUNATIC_CHECK(data->CBusy() == 0);
             LUNATIC_CHECK(data->Opcode() == first->Opcode() && data->DataID() == first->DataID());
             LUNATIC_CHECK(data->Opcode() == opcode);
             return *data;
@@ -209,16 +216,25 @@ namespace {
         }
 
         void Write(uint16_t opcode, TransactionId txnId, uint64_t address, const LineData& data,
-                   const ByteEnables& enables)
+                   const ByteEnables& enables, uint8_t memAttr = 0xff, uint8_t size = 6)
         {
-            PushRequest(Request(opcode, 4, txnId, address));
+            auto request = Request(opcode, 4, txnId, address);
+            const uint8_t selectedMemAttr = memAttr == 0xff ? uint8_t(request.MemAttr()) : memAttr;
+            request.MemAttr() = selectedMemAttr;
+            request.Size() = size;
+            CHI::Lunatic::Request geometry;
+            geometry.address = address;
+            geometry.size = size;
+            geometry.memAttr = selectedMemAttr;
+            PushRequest(request);
             const uint16_t first = IsCopybackRequest(opcode) ? CHI::Eb::Opcodes::RSP::CompDBIDResp
                                                              : CHI::Eb::Opcodes::RSP::DBIDResp;
             const DataBufferId dbid = NextRSP(first).DBID();
             const uint16_t dataOpcode = IsCopybackRequest(opcode) ? CHI::Eb::Opcodes::DAT::CopyBackWrData
                                                                   : CHI::Eb::Opcodes::DAT::NonCopyBackWrData;
             const uint8_t resp = IsCopybackRequest(opcode) ? uint8_t(CHI::Eb::Resps::CopyBackWrData_UD_PD) : uint8_t(0);
-            WriteData(4, dbid, data, enables, dataOpcode, resp, ~uint64_t(0), (address >> 4) & 3);
+            WriteData(4, dbid, data, enables, dataOpcode, resp,
+                      TransferBeatMask(geometry, bridge.GetNode().GetOptions()), (address >> 4) & 3);
             if (!IsCopybackRequest(opcode))
                 NextRSP(CHI::Eb::Opcodes::RSP::Comp);
         }
@@ -323,8 +339,104 @@ namespace {
         for (uint8_t size = 0; size <= 6; ++size)
         {
             const size_t transferBytes = size_t(1) << size;
-            for (const size_t offset : { size_t(0), transferBytes / 3, transferBytes - 1 })
+            for (size_t offset = 0; offset < transferBytes; ++offset)
                 CheckDeviceReadGeometry<config>(base + offset, size);
+        }
+    }
+
+    template<typename config>
+    void CheckNormalReadGeometry(uint64_t address, uint8_t size)
+    {
+        AXIBridgeDriver<config> driver;
+        const LineData data = AXIPattern(uint8_t(config::dataWidth / 2 + 31));
+        driver.memory.SetLine(address, data);
+        auto request = driver.Request(CHI::Eb::Opcodes::REQ::ReadNoSnp, 4, 80 + size, address);
+        request.Size() = size;
+
+        const size_t busBytes = config::dataWidth / 8;
+        const size_t transferBytes = size_t(1) << size;
+        const uint64_t alignedAddress = address / transferBytes * transferBytes;
+        const size_t lineOffset = alignedAddress % LINE_SIZE;
+        const size_t chiBeats = (transferBytes + busBytes - 1) / busBytes;
+        const LineData result = driver.Read(request, chiBeats);
+        for (size_t index = lineOffset; index < lineOffset + transferBytes; ++index)
+            LUNATIC_CHECK(result[index] == data[index]);
+        driver.Quiesce();
+
+        LUNATIC_CHECK(driver.memory.CompletedReads().size() == 1);
+        const auto& read = driver.memory.CompletedReads().front();
+        LUNATIC_CHECK(read.address.address == alignedAddress);
+        LUNATIC_CHECK(read.address.size == std::countr_zero(busBytes));
+        LUNATIC_CHECK(size_t(read.address.len) + 1 == chiBeats);
+        LUNATIC_CHECK(read.beats.size() == chiBeats);
+    }
+
+    template<typename config>
+    void CheckNormalReadSweep(uint64_t base)
+    {
+        for (uint8_t size = 0; size <= 6; ++size)
+        {
+            const size_t transferBytes = size_t(1) << size;
+            for (size_t offset = 0; offset < transferBytes; ++offset)
+                CheckNormalReadGeometry<config>(base + offset, size);
+        }
+    }
+
+    template<typename config>
+    void CheckDeviceWriteGeometry(uint64_t address, uint8_t size)
+    {
+        AXIBridgeDriver<config> driver;
+        const LineData initial = AXIPattern(47);
+        const LineData update = AXIPattern(193);
+        driver.memory.SetLine(address, initial);
+
+        const size_t busBytes = config::dataWidth / 8;
+        const size_t transferBytes = size_t(1) << size;
+        const uint64_t alignedAddress = address / transferBytes * transferBytes;
+        const size_t lineOffset = address % LINE_SIZE;
+        const size_t validBytes = transferBytes - address % transferBytes;
+        const size_t chiBeats = (transferBytes + busBytes - 1) / busBytes;
+        ByteEnables enables{};
+        for (size_t index = 0; index < validBytes; ++index)
+            enables[lineOffset + index] = 1;
+        driver.Write(CHI::Eb::Opcodes::REQ::WriteNoSnpPtl, 100 + size, address, update, enables,
+                     CHI::Eb::MemAttrs::Device_nEWA, size);
+        driver.Quiesce();
+
+        LineData expected = initial;
+        for (size_t index = 0; index < validBytes; ++index)
+            expected[lineOffset + index] = update[lineOffset + index];
+        LUNATIC_CHECK(driver.memory.ReadLine(address) == expected);
+        LUNATIC_CHECK(driver.memory.CompletedWrites().size() == 1);
+        const auto& write = driver.memory.CompletedWrites().front();
+        std::cout << "device_write_width=" << config::dataWidth << " address=0x" << std::hex << address
+                  << " aligned=0x" << alignedAddress << std::dec << " size=" << unsigned(size)
+                  << " expected_beats=" << chiBeats << " actual_beats=" << size_t(write.address.len) + 1 << '\n';
+        LUNATIC_CHECK(write.address.address == alignedAddress);
+        LUNATIC_CHECK(write.address.size == std::countr_zero(busBytes));
+        LUNATIC_CHECK(size_t(write.address.len) + 1 == chiBeats);
+        LUNATIC_CHECK(write.beats.size() == chiBeats);
+        for (size_t beat = 0; beat < chiBeats; ++beat)
+        {
+            LUNATIC_CHECK(write.beats[beat].last == (beat + 1 == chiBeats));
+            for (size_t index = 0; index < busBytes; ++index)
+            {
+                const size_t lineIndex = beat * busBytes + index;
+                LUNATIC_CHECK(write.beats[beat].strobes[index] == (enables[lineIndex] != 0));
+                LUNATIC_CHECK(write.beats[beat].data[index] ==
+                    (enables[lineIndex] ? update[lineIndex] : 0));
+            }
+        }
+    }
+
+    template<typename config>
+    void CheckDeviceWriteSweep(uint64_t base)
+    {
+        for (uint8_t size = 0; size <= 6; ++size)
+        {
+            const size_t transferBytes = size_t(1) << size;
+            for (size_t offset = 0; offset < transferBytes; ++offset)
+                CheckDeviceWriteGeometry<config>(base + offset, size);
         }
     }
 
@@ -434,6 +546,20 @@ LUNATIC_TEST(Stage7AXIBridgeDeviceReadsPreserveAddressAndLanes)
     CheckDeviceReadSweep<Config128>(0x91200);
     CheckDeviceReadSweep<Config256>(0x91400);
     CheckDeviceReadSweep<Config512>(0x91600);
+}
+
+LUNATIC_TEST(Stage7AXIBridgeNormalReadsPreserveAlignedWindowAndLanes)
+{
+    CheckNormalReadSweep<Config128>(0x91800);
+    CheckNormalReadSweep<Config256>(0x91a00);
+    CheckNormalReadSweep<Config512>(0x91c00);
+}
+
+LUNATIC_TEST(Stage7AXIBridgeDeviceWritesPreserveAddressAndLanes)
+{
+    CheckDeviceWriteSweep<Config128>(0x91e00);
+    CheckDeviceWriteSweep<Config256>(0x92000);
+    CheckDeviceWriteSweep<Config512>(0x92200);
 }
 
 LUNATIC_TEST(Stage7AXIBridgeSparseWriteAndZero)
