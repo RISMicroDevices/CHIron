@@ -98,7 +98,7 @@ namespace CCHI::Xact {
     template<FlitConfigurationConcept config>
     inline bool XactionCacheableWrite<config>::GotAnyNonCopyBackWrData() const noexcept
     {
-        return this->HasDnDAT({ Opcodes::UpDAT::NonCopyBackWrData });
+        return this->HasUpDAT({ Opcodes::UpDAT::NonCopyBackWrData });
     }
 
     template<FlitConfigurationConcept config>
@@ -108,7 +108,7 @@ namespace CCHI::Xact {
             details::GetDataIDCompleteMask<config>(this->first.flit.req.Size);
 
         std::bitset<8> collectedDataID =
-            details::CollectDnDataID<config>(this->first.flit.req.Size, this->subsequence,
+            details::CollectUpDataID<config>(this->first.flit.req.Size, this->subsequence,
                 [this](size_t i, const FiredResponseFlit<config>& flit) {
                     return this->subsequenceKeys[i].IsAccepted() && flit.flit.updat.Opcode == Opcodes::UpDAT::NonCopyBackWrData;
             });
